@@ -1,0 +1,42 @@
+# Quantization recipes, following Lotfi et al. (2026). Change only by team agreement.
+# Weights only; embeddings and the output head stay in BF16.
+
+common:
+  tool: llm-compressor
+  group_size: 128
+  # Any setting left out uses the tool's default; write down any you change.
+
+gptq-w4:
+  owner: Percy
+  bits: 4
+  calibration:
+    file: data/calib_gptq.jsonl
+    source: AI-MO/NuminaMath-1.5   # BF16 reasoning traces on 128 problems
+    num_samples: 128
+    seq_len: 2048
+
+gptq-w3:
+  owner: Tony
+  bits: 3
+  calibration:
+    file: data/calib_gptq.jsonl   # same file as gptq-w4
+    num_samples: 128
+    seq_len: 2048
+
+awq-w3:
+  owner: David
+  bits: 3
+  calibration:
+    source: mit-han-lab/pile-val-backup   # Pile text, the usual AWQ default
+    num_samples: 128
+    seq_len: 512
+
+checks:
+  # Run after building each model.
+  - each weight group holds at most 2^bits distinct values
+  - vLLM loads the checkpoint and answers 5 MATH-500 problems
+
+fallback_if_vllm_cannot_load_3bit:
+  # Agreed for both 3-bit models so they are handled the same way.
+  method: fake quantization (round to 3 bits, store dequantized weights in BF16)
+  report: state this in Section 2 of the report

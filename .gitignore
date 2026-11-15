@@ -1,0 +1,19 @@
+# Large artifacts live in the shared folder, not in git
+data/
+checkpoints/
+outputs/
+*.safetensors
+*.bin
+*.pt
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# Logs and caches
+wandb/
+*.log
+.DS_Store

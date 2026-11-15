@@ -1,0 +1,8 @@
+torch
+transformers
+vllm
+llm-compressor
+datasets
+math-verify
+pyyaml
+numpy

@@ -1,0 +1,35 @@
+# Generation settings shared by every model. Change only by team agreement.
+
+model_id: deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B
+dataset: HuggingFaceH4/MATH-500   # all 500 problems, split "test"
+
+sampling:
+  temperature: 0.6
+  top_p: 0.95
+  max_new_tokens: 32768   # our choice; Lotfi et al. do not report a cap
+  n: 1                    # one sample per problem per seed
+seeds: [0, 1, 2]          # our choice; Lotfi et al. do not report a seed count
+
+prompt:
+  use_chat_template: true
+  system_prompt: null
+  # Appended after the problem text (DeepSeek's recommended math instruction):
+  instruction: 'Please reason step by step, and put your final answer within \boxed{}.'
+
+output:
+  # One JSON object per line, one file per model and seed.
+  filename: "{model_name}_seed{seed}.jsonl"   # e.g. awq-w3_seed0.jsonl
+  model_names: [bf16, gptq-w4, gptq-w3, awq-w3]
+  fields:
+    - problem_id      # MATH-500 unique_id
+    - model_name
+    - seed
+    - output_text
+    - num_output_tokens
+    - finish_reason   # "stop" or "length"
+
+grading:
+  answer: last \boxed{} in output_text
+  no_boxed_answer: wrong          # includes outputs truncated at the cap
+  equivalence: math-verify
+  length: all output tokens, thinking included; truncated outputs count as 32768

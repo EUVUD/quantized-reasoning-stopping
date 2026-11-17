@@ -1,8 +1,23 @@
-torch
-transformers
-vllm
-llm-compressor
-datasets
-math-verify
-pyyaml
-numpy
+# Exact pins for the whole team; nobody upgrades before the midway (Fri Nov 20).
+# Install with: bash scripts/setup_env.sh   (Python 3.12, NVIDIA GPU, C compiler)
+#
+# Why these versions: vllm and llmcompressor each pin compressed-tensors exactly,
+# and the quantized checkpoint must be written and read by the same version.
+# vllm 0.19.0 and the llmcompressor 0.10.0.x line are the newest releases that
+# pin the same one (0.14.0.1); no newer vllm shares a pin with any llmcompressor.
+
+# Inference
+vllm==0.19.0
+torch==2.10.0                     # the version vllm 0.19.0 pins
+transformers==4.57.6              # newest allowed by both (llmcompressor <=4.57.6, vllm <5)
+
+# Quantization
+llmcompressor==0.10.0.5           # PyPI name of llm-compressor
+compressed-tensors==0.14.0.1      # pinned by both vllm and llmcompressor
+
+# Data and grading
+datasets==5.0.1
+zstandard==0.25.0                 # mit-han-lab/pile-val-backup is a .jsonl.zst file
+math-verify[antlr4_13_2]==0.9.0   # the extra installs the LaTeX parser runtime
+pyyaml==6.0.3
+numpy==2.2.6

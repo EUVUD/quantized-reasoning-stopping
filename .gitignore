@@ -17,3 +17,6 @@ venv/
 wandb/
 *.log
 .DS_Store
+
+# Claude specific
+CLAUDE.md

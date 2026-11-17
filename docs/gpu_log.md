@@ -5,3 +5,6 @@ sheet). Add a row for every job.
 
 | Date | Person | Job | GPU type | GPU hours | Notes |
 | --- | --- | --- | --- | --- | --- |
+| 2026-11-16 | David | BF16 smoke test: 5 MATH-500 problems, 4096-token cap (vLLM) | RTX 4070 Ti 12 GB (local) | 0.04 | Two runs: the first stopped at engine start (missing `__main__` guard, 37 s), the second took 1 min 55 s |
+| 2026-11-16 | David | AWQ W3 quantization (`scripts/quantize_awq.py`) | RTX 4070 Ti 12 GB (local) | 0.04 | 2 min 32 s wall-clock, of which AWQ calibration 2.0 min |
+| 2026-11-16 | David | Checks on `awq-w3` and `awq-w3-fake` (`scripts/check_quantized.py`) | RTX 4070 Ti 12 GB (local) | 0.03 | 23 s on `awq-w3` (vLLM refused it), 83 s on `awq-w3-fake` including 5 problems |

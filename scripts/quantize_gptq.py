@@ -1,22 +1,26 @@
 """Build a GPTQ model (gptq-w3 or gptq-w4) with llm-compressor and save it compressed.
 
-Usage: python scripts/quantize_gptq.py --bits {3,4} [--calib FILE] [--out DIR]
+Usage: python scripts/quantize_gptq.py --bits {3,4} [--calib FILE] [--out DIR] [--smoke]
   --calib defaults to the file in configs/quantization.yaml (data/calib_gptq.jsonl)
-  --out   defaults to $SHARED_DIR/checkpoints/gptq-w{bits}
+  --out   defaults to $SHARED_DIR/checkpoints/gptq-w{bits}; an existing non-empty
+          folder is never overwritten
+  --smoke test run: accepts fewer or shorter calibration rows and saves to a smoke/
+          folder beside --out (e.g. checkpoints/smoke/gptq-w3), never to --out itself
 
 From configs/quantization.yaml (common + gptq-w{bits}): weight-only, group size 128,
-embeddings and lm_head stay BF16, calibration on 128 x 2048 tokens of BF16 reasoning
-traces on NuminaMath-1.5 problems. Model id from configs/generation.yaml.
+asymmetric (a zero point per group, the same for both GPTQ models), embeddings and
+lm_head stay BF16, calibration on exactly 128 x 2048 tokens of BF16 reasoning traces
+on NuminaMath-1.5 problems. Model id from configs/generation.yaml.
 
 Settings NOT in the config (our choices, or llm-compressor 0.10.0.5 defaults):
   Scheme (spelled out, so 3-bit and 4-bit are built the same way)
-    - integer weights, asymmetric (a zero point per group), like awq-w3 and the
-      original GPTQ code; the tool's default would be symmetric. TO CONFIRM with
-      the gptq-w4 owner: both GPTQ models must use the same choice (SYMMETRIC below).
+    - integer weights; asymmetric is read from the config (the tool's default would
+      be symmetric), like awq-w3 and the original GPTQ code
     - activations not quantized (W3A16 / W4A16)
     - targets every nn.Linear except lm_head; embeddings are nn.Embedding, so never targeted
   Calibration data
-    - the first 128 rows of the file, in file order, each cut to its first 2048 tokens
+    - a production run stops before loading the model unless the file has exactly 128
+      rows of at least 2048 tokens; each row, in file order, is cut to its first 2048
     - a row holds "input_ids", or "text" that already contains the chat template
       (so no special tokens are added when tokenizing it)
     - oneshot(shuffle_calibration_samples=False), because oneshot's own shuffle is unseeded
@@ -47,21 +51,22 @@ from loguru import logger
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SYMMETRIC = False  # asymmetric; must be the same for gptq-w3 and gptq-w4 (see docstring)
 
 
-def calibration_rows(path, tokenizer, n_rows, seq_len):
-    """Return a dataset of the first n_rows sequences in the JSONL file, each cut to seq_len tokens."""
-    rows = [json.loads(line) for line in open(path) if line.strip()][:n_rows]
+def read_calibration(path, tokenizer):
+    """Return the token ids of every row in the JSONL file, uncut."""
     ids = []
-    for row in rows:
+    for line in open(path):
+        if not line.strip():
+            continue
+        row = json.loads(line)
         if "input_ids" in row:
-            ids.append(row["input_ids"][:seq_len])
+            ids.append(row["input_ids"])
         elif "text" in row:  # already chat-formatted, so add no special tokens
-            ids.append(tokenizer(row["text"], add_special_tokens=False)["input_ids"][:seq_len])
+            ids.append(tokenizer(row["text"], add_special_tokens=False)["input_ids"])
         else:
             raise SystemExit(f"{path}: each row needs 'input_ids' or 'text'; found {sorted(row)}")
-    return Dataset.from_dict({"input_ids": ids, "attention_mask": [[1] * len(x) for x in ids]})
+    return ids
 
 
 def main():
@@ -70,31 +75,48 @@ def main():
     parser.add_argument("--bits", type=int, choices=[3, 4], required=True)
     parser.add_argument("--calib", help="calibration JSONL (default: from configs/quantization.yaml)")
     parser.add_argument("--out", help="output directory (default: $SHARED_DIR/checkpoints/gptq-w{bits})")
+    parser.add_argument("--smoke", action="store_true",
+                        help="test run: allow fewer or shorter calibration rows; save under a smoke/ folder")
     args = parser.parse_args()
     name = f"gptq-w{args.bits}"
     out = args.out or (shared and os.path.join(shared, "checkpoints", name))
     if not out:
         parser.error("set SHARED_DIR or pass --out")
+    if args.smoke:  # a test run never lands where the real checkpoint goes
+        out = os.path.join(os.path.dirname(os.path.abspath(out)), "smoke", os.path.basename(os.path.abspath(out)))
+    if os.path.isdir(out) and os.listdir(out):
+        raise SystemExit(f"{out} already exists and is not empty; refusing to overwrite it.")
 
     quant_cfg = yaml.safe_load(open(os.path.join(REPO, "configs", "quantization.yaml")))
     gen_cfg = yaml.safe_load(open(os.path.join(REPO, "configs", "generation.yaml")))
     calib_cfg = quant_cfg[name]["calibration"]
     calib_path = args.calib or os.path.join(REPO, calib_cfg["file"])
     group_size = quant_cfg["common"]["group_size"]
+    symmetric = quant_cfg[name]["symmetric"]  # false for both GPTQ models, as the team agreed
+    n_rows, seq_len = calib_cfg["num_samples"], calib_cfg["seq_len"]
 
     start = time.time()
-    model = AutoModelForCausalLM.from_pretrained(gen_cfg["model_id"], dtype=torch.bfloat16)
     tokenizer = AutoTokenizer.from_pretrained(gen_cfg["model_id"])
-    calib = calibration_rows(calib_path, tokenizer, calib_cfg["num_samples"], calib_cfg["seq_len"])
-    lengths = [len(x) for x in calib["input_ids"]]
+    rows = read_calibration(calib_path, tokenizer)
+    short = sum(len(r) < seq_len for r in rows)
+    # Checked before the model loads, so a wrong file fails in seconds.
+    if not args.smoke and (len(rows) != n_rows or short):
+        raise SystemExit(f"{calib_path} has {len(rows)} rows, {short} of them shorter than {seq_len} tokens; "
+                         f"a production {name} needs exactly {n_rows} rows of at least {seq_len} tokens. "
+                         f"Use --smoke for a test run.")
+    ids = [r[:seq_len] for r in rows[:n_rows]]
+    if not ids:
+        raise SystemExit(f"{calib_path} has no calibration rows.")
+    calib = Dataset.from_dict({"input_ids": ids, "attention_mask": [[1] * len(x) for x in ids]})
+    lengths = [len(x) for x in ids]
     print(f"Calibration: {len(lengths)} rows from {calib_path}, {min(lengths)} to {max(lengths)} "
           f"tokens each (mean {sum(lengths) / len(lengths):.0f}, total {sum(lengths)})")
-    if len(lengths) < calib_cfg["num_samples"]:
-        print(f"WARNING: only {len(lengths)} of {calib_cfg['num_samples']} calibration rows; "
-              f"fine for a test, not for the real {name}")
+    if args.smoke:
+        print(f"SMOKE TEST: not for the real {name}; saving to {out}")
+    model = AutoModelForCausalLM.from_pretrained(gen_cfg["model_id"], dtype=torch.bfloat16)
 
     # The scheme: one scale and one zero point per group of 128 input weights.
-    weights = QuantizationArgs(num_bits=args.bits, type="int", symmetric=SYMMETRIC,
+    weights = QuantizationArgs(num_bits=args.bits, type="int", symmetric=symmetric,
                                strategy="group", group_size=group_size)
     recipe = GPTQModifier(config_groups={name.replace("-", "_"): QuantizationScheme(targets=["Linear"], weights=weights)},
                           ignore=["lm_head"])
@@ -132,7 +154,7 @@ def main():
     tokenizer.save_pretrained(out)
     run = {"model": name, "calibration_file": calib_path, "calibration_rows": len(lengths),
            "calibration_tokens": sum(lengths), "bits": args.bits, "group_size": group_size,
-           "symmetric": SYMMETRIC, "block_size": recipe.block_size,
+           "symmetric": symmetric, "smoke": args.smoke, "block_size": recipe.block_size,
            "dampening_frac": recipe.dampening_frac, "actorder": "static",
            "quantization_minutes": round(quant_time / 60, 2), "gptq_error": errors}
     json.dump(run, open(os.path.join(out, "gptq_run.json"), "w"), indent=2)

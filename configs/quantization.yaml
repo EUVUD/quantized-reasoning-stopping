@@ -9,6 +9,7 @@ common:
 gptq-w4:
   owner: Percy
   bits: 4
+  symmetric: false               # asymmetric: a zero point per group, same for both GPTQ models
   calibration:
     file: data/calib_gptq.jsonl
     source: AI-MO/NuminaMath-1.5   # BF16 reasoning traces on 128 problems
@@ -18,6 +19,7 @@ gptq-w4:
 gptq-w3:
   owner: Tony
   bits: 3
+  symmetric: false               # asymmetric, same as gptq-w4
   calibration:
     file: data/calib_gptq.jsonl   # same file as gptq-w4
     num_samples: 128

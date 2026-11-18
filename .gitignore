@@ -20,3 +20,6 @@ wandb/
 
 # Claude specific
 CLAUDE.md
+
+# Test runs of grade.py --smoke
+results/smoke/

@@ -29,7 +29,9 @@ output:
     - finish_reason   # "stop" or "length"
 
 grading:
-  answer: last \boxed{} in output_text
-  no_boxed_answer: wrong          # includes outputs truncated at the cap
+  answer: last complete \boxed{} in output_text
+  no_boxed_answer: wrong
+  truncated: wrong                # finish_reason "length" is wrong even if the output contains a \boxed{}
+  also_report: accuracy that grades truncated outputs by their last \boxed{}, and how many truncated outputs contain one
   equivalence: math-verify
   length: all output tokens, thinking included; truncated outputs count as 32768

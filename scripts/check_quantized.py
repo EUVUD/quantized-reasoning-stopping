@@ -11,8 +11,10 @@ Checks (configs/quantization.yaml, plus the AWQ task list):
   3. vLLM loads the checkpoint and answers the first 5 MATH-500 problems with the
      settings in configs/generation.yaml, seed 0, max 4096 new tokens.
 
-Works on a compressed-tensors "naive-quantized" checkpoint (int8 codes plus a
-scale and zero point per group) and on a plain BF16 checkpoint. --fake-quant is
+Works on compressed-tensors checkpoints in the "naive-quantized" format (3-bit:
+one int8 code per weight) or the "pack-quantized" format (4-bit: eight codes per
+int32, zero points packed too), each with a scale and zero point per group, and
+on a plain BF16 checkpoint. --fake-quant is
 the agreed fallback for 3-bit: dequantize and save a plain BF16 checkpoint
 (default PATH-fake) that vLLM can load; then rerun the checks on it.
 """
@@ -25,6 +27,7 @@ import traceback
 
 import torch
 import yaml
+from compressed_tensors.compressors.quantized_compressors.pack_quantized import unpack_from_int32
 from huggingface_hub import snapshot_download
 from safetensors.torch import load_file, save_file
 
@@ -41,13 +44,24 @@ def load_tensors(path):
     return tensors
 
 
-def dequantized_weights(tensors, group_size):
+def dequantized_weights(tensors, group_size, bits):
     """Return {name.weight: BF16 tensor}, dequantizing any layer stored as int codes."""
-    out = {k: v for k, v in tensors.items() if not k.endswith(("_scale", "_zero_point"))}
+    if any(k.endswith("_g_idx") for k in tensors):  # groups would not be consecutive columns
+        raise SystemExit("g_idx found (activation reordering by group); not supported here")
+    out = {k: v for k, v in tensors.items()
+           if not k.endswith(("_scale", "_zero_point", "_packed", "_shape"))}
     for key in [k for k in tensors if k.endswith(".weight_scale")]:
         name = key[: -len("_scale")]                      # e.g. "model.layers.0.mlp.up_proj.weight"
-        q, scale = tensors[name].float(), tensors[key].float()
-        zp = tensors[name + "_zero_point"].float()
+        scale, zp = tensors[key].float(), tensors.get(name + "_zero_point")
+        if name + "_packed" in tensors:  # pack-quantized: unpack codes (packed along a row)
+            shape = torch.Size(tensors[name + "_shape"].tolist())
+            q = unpack_from_int32(tensors[name + "_packed"], bits, shape)
+            if zp is not None:  # asymmetric: zero points are packed down the columns (dim 0)
+                zp = unpack_from_int32(zp, bits, scale.shape, packed_dim=0)
+        else:                            # naive-quantized: one int8 code per weight
+            q = tensors[name]
+        q = q.float()
+        zp = torch.zeros_like(scale) if zp is None else zp.float()  # symmetric: no zero point
         rows, cols = q.shape
         groups = q.view(rows, cols // group_size, group_size)
         # compressed-tensors' rule: w = (q - zero_point) * scale, one scale/zp per group
@@ -75,7 +89,7 @@ def check_weights(ckpt, bits, group_size, model_id):
               f"symmetric={w['symmetric']}, format={qcfg.get('format')}")
         assert (w["num_bits"], w["group_size"]) == (bits, group_size), "flags do not match checkpoint"
     raw = load_tensors(ckpt)
-    ck = dequantized_weights(raw, group_size)
+    ck = dequantized_weights(raw, group_size, bits)
     ref = load_tensors(snapshot_download(model_id, allow_patterns=["*.safetensors"]))
 
     # Check 1: which 2-D weights changed, and are the BF16-only tensors untouched?
@@ -129,15 +143,17 @@ def save_fake_quant(ckpt, out, ck):
 
 
 def last_boxed(text):
-    """Contents of the last \\boxed{...}, matching nested braces (None if absent or cut off)."""
-    start = text.rfind("\\boxed{")
-    if start < 0:
-        return None
-    i, depth = start + len("\\boxed{"), 1
-    for j in range(i, len(text)):
-        depth += {"{": 1, "}": -1}.get(text[j], 0)
-        if depth == 0:
-            return text[i:j]
+    """Contents of the last complete \\boxed{...}, matching nested braces (None if there is none).
+
+    A \\boxed{ cut off at the token cap is skipped, so the box before it still counts.
+    """
+    start = len(text)
+    while (start := text.rfind("\\boxed{", 0, start)) >= 0:  # walk back through the boxes
+        i, depth = start + len("\\boxed{"), 1
+        for j in range(i, len(text)):
+            depth += {"{": 1, "}": -1}.get(text[j], 0)
+            if depth == 0:
+                return text[i:j]
     return None
 
 

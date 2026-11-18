@@ -10,8 +10,10 @@ DeepSeek-R1-Distill-Qwen-1.5B, evaluated on MATH-500.
 ## Midway goal (due Fri Nov 20)
 
 Replicate the accuracy and length gaps that Lotfi et al. (2026) report for
-quantized R1-Distill-Qwen-1.5B on MATH-500. Each person builds and runs one
-model; we grade everything together on Thursday with one grader.
+quantized R1-Distill-Qwen-1.5B on MATH-500. Each person builds, generates and
+grades their own model with the same `scripts/grade.py` from `main`, and commits
+`results/{model}_grades.jsonl` and `results/{model}_summary.json`. Grading is
+deterministic, so this gives the same numbers as grading everything together.
 
 | Model | Owner | Calibration data |
 | --- | --- | --- |
@@ -37,15 +39,17 @@ scripts/      code; see scripts/README.md for who writes what
 docs/         AI-use log and GPU log (needed for report Sections 6 and 7)
 data/         calibration sets           (not committed)
 checkpoints/  quantized models           (not committed)
-outputs/      generation JSONL files     (not committed; use the shared folder)
-results/      grader summaries and Table 1 (committed)
+outputs/      generation JSONL files     (not committed; each owner keeps their own)
+results/      per-output grades, summaries and Table 1 (committed)
 ```
 
 ## Workflow
 
 - Work on your own branch (`percy/...`, `tony/...`, `david/...`) and open a
   pull request into `main`; someone else skims it before merging.
-- Large files (checkpoints, outputs, calibration sets) go in the shared folder,
-  not in git.
+- Large files stay out of git. Checkpoints and generation outputs stay with
+  their owner; keep them, since later analyses need the full outputs. The
+  calibration set is the only one passed around, through the team Google Drive
+  folder.
 - Log every GPU job in `docs/gpu_log.md` and every substantial AI assist in
   `docs/ai_use_log.md` as you go.

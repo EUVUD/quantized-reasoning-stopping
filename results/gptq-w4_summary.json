@@ -1,0 +1,53 @@
+{
+  "model_name": "gptq-w4",
+  "n_problems": 500,
+  "seeds": [
+    0,
+    1,
+    2
+  ],
+  "n_outputs": 1500,
+  "accuracy": {
+    "mean": 0.8353333333333334,
+    "ci95": [
+      0.808,
+      0.862
+    ]
+  },
+  "accuracy_per_seed": {
+    "0": 0.852,
+    "1": 0.828,
+    "2": 0.826
+  },
+  "accuracy_truncated_graded_by_last_box": {
+    "mean": 0.8353333333333334,
+    "ci95": [
+      0.808,
+      0.862
+    ]
+  },
+  "mean_length_tokens": {
+    "mean": 5734.096,
+    "ci95": [
+      5264.813483333332,
+      6249.121
+    ]
+  },
+  "truncation_rate": {
+    "mean": 0.017333333333333333,
+    "ci95": [
+      0.01,
+      0.026
+    ]
+  },
+  "truncated_outputs": 26,
+  "truncated_with_complete_box": 3,
+  "no_complete_box": 23,
+  "bootstrap": {
+    "resamples": 10000,
+    "numpy_seed": 0,
+    "interval": "percentile 2.5 to 97.5",
+    "unit": "problem, its seeds averaged"
+  },
+  "math_verify_version": "0.9.0"
+}

@@ -1,0 +1,53 @@
+{
+  "model_name": "bf16",
+  "n_problems": 500,
+  "seeds": [
+    0,
+    1,
+    2
+  ],
+  "n_outputs": 1500,
+  "accuracy": {
+    "mean": 0.8433333333333333,
+    "ci95": [
+      0.816,
+      0.87
+    ]
+  },
+  "accuracy_per_seed": {
+    "0": 0.852,
+    "1": 0.836,
+    "2": 0.842
+  },
+  "accuracy_truncated_graded_by_last_box": {
+    "mean": 0.8433333333333333,
+    "ci95": [
+      0.816,
+      0.87
+    ]
+  },
+  "mean_length_tokens": {
+    "mean": 5665.106,
+    "ci95": [
+      5149.153916666666,
+      6222.152766666667
+    ]
+  },
+  "truncation_rate": {
+    "mean": 0.028666666666666663,
+    "ci95": [
+      0.018666666666666668,
+      0.03933333333333333
+    ]
+  },
+  "truncated_outputs": 43,
+  "truncated_with_complete_box": 3,
+  "no_complete_box": 40,
+  "bootstrap": {
+    "resamples": 10000,
+    "numpy_seed": 0,
+    "interval": "percentile 2.5 to 97.5",
+    "unit": "problem, its seeds averaged"
+  },
+  "math_verify_version": "0.9.0"
+}

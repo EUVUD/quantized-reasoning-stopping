@@ -1,6 +1,7 @@
-"""Grade MATH-500 generations and summarize each model with bootstrap 95% CIs.
+"""Grade MATH-500 (or another problem set's) generations and summarize each model with bootstrap 95% CIs.
 
 Usage: python scripts/grade.py [--outputs DIR] [--models NAME ...] [--seeds N ...] [--smoke]
+       python scripts/grade.py --problems FILE [--outputs DIR] [--models NAME ...] [--seeds N ...]
        python scripts/grade.py --self-test
 
 Reads OUTPUTS/{model}_seed{seed}.jsonl and its .meta.json for every model and seed in
@@ -33,6 +34,13 @@ Bootstrap: average each problem over its seeds, resample the problems with repla
 cap) into results/smoke/, to test the plumbing. --self-test needs no outputs: it checks
 answer extraction, math-verify on known pairs, every gold answer against itself, and a
 synthetic run whose summary is known in advance.
+
+--problems FILE grades another problem set with MATH-500's fields, such as D_sel or the
+held-out set from make_problem_sets.py. Gold answers and problem ids come from FILE; runs
+are read from OUTPUTS/{FILE's name}/ (e.g. outputs/d_sel/) and written to
+results/{FILE's name}/. The stored dataset is not compared there, since it may name
+MATH-500 or the problem file; the problem ids must still equal FILE's exactly. Any subset
+of seeds is written in place: these sets have no agreed seed count to be partial against.
 """
 import argparse
 import json
@@ -51,6 +59,7 @@ from check_quantized import last_boxed  # one definition of "the answer" for che
 REPO = Path(__file__).resolve().parents[1]
 FIELDS = {"problem_id", "model_name", "seed", "output_text", "num_output_tokens", "finish_reason"}
 GENERATION_KEYS = ("model_id", "dataset", "prompt", "sampling")  # must match configs/generation.yaml
+PROBLEM_SET_KEYS = ("model_id", "prompt", "sampling")  # --problems: the stored dataset is not compared
 N_BOOT, BOOT_SEED, SMOKE_PROBLEMS, SMOKE_CAP = 10_000, 0, 5, 512
 
 
@@ -60,12 +69,23 @@ def load_gold(cfg):
     return {row["unique_id"]: row["answer"] for row in data}
 
 
+def load_problems(path):
+    """{problem_id: reference answer} from a problem file with MATH-500's fields, in file order."""
+    gold = {}
+    for n, line in enumerate(Path(path).open(encoding="utf-8"), 1):
+        row = json.loads(line)
+        if row["unique_id"] in gold:
+            raise SystemExit(f"{path} line {n}: duplicate problem {row['unique_id']}")
+        gold[row["unique_id"]] = row["answer"]
+    return gold
+
+
 def as_boxed(answer):
     """Parse an answer string the way math-verify reads a final \\boxed{} answer."""
     return parse("\\boxed{" + answer + "}")
 
 
-def read_run(path, model, seed, problem_ids, cap, smoke, cfg):
+def read_run(path, model, seed, problem_ids, cap, smoke, cfg, keys=GENERATION_KEYS):
     """Return the rows of one model/seed file keyed by problem_id, after checking every field."""
     meta_path = path.with_suffix(".meta.json")
     if not path.exists() or not meta_path.exists():
@@ -80,10 +100,10 @@ def read_run(path, model, seed, problem_ids, cap, smoke, cfg):
     if meta["model_name"] != model or meta["seed"] != seed:
         wrong.append(f"metadata is for {meta['model_name']} seed {meta['seed']}")
     if set(meta["problem_ids"]) != expected:
-        wrong.append(f"{len(meta['problem_ids'])} problem ids, expected the {len(expected)} MATH-500 ids")
+        wrong.append(f"{len(meta['problem_ids'])} problem ids, expected the {len(expected)} ids being graded")
     stored = meta.get("config", {})
     wrong += [f"config {key!r} differs from configs/generation.yaml"
-              for key in GENERATION_KEYS if stored.get(key) != cfg[key]]
+              for key in keys if stored.get(key) != cfg[key]]
     if wrong:
         raise SystemExit(f"{meta_path}: " + "; ".join(wrong))
 
@@ -153,10 +173,11 @@ def summarize(model, grades, problem_ids, seeds):
     }
 
 
-def grade_models(out_dir, results, models, seeds, gold, problem_ids, cap, smoke, cfg):
+def grade_models(out_dir, results, models, seeds, gold, problem_ids, cap, smoke, cfg, keys=GENERATION_KEYS):
     """Check every file first, then grade and write grades + summary for each model."""
     filename = cfg["output"]["filename"]
-    runs = {(m, s): read_run(out_dir / filename.format(model_name=m, seed=s), m, s, problem_ids, cap, smoke, cfg)
+    runs = {(m, s): read_run(out_dir / filename.format(model_name=m, seed=s), m, s, problem_ids, cap, smoke,
+                             cfg, keys)
             for m in models for s in seeds}
     gold_parsed = {pid: as_boxed(gold[pid]) for pid in problem_ids}
     results.mkdir(parents=True, exist_ok=True)
@@ -251,6 +272,29 @@ def self_test(cfg):
     print(f"4. synthetic run: {len(checks)}/{len(checks)} numbers as expected")
     assert refused and "'sampling'" in refused, "a run with a different temperature was graded"
     print("5. a run with different generation settings is refused")
+
+    # 6. --problems: gold answers come from a problem file, and a run whose stored config
+    # names the problem file as its dataset is graded (one right, one wrong -> accuracy 1/2).
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        problems = tmp / "set.jsonl"
+        problems.write_text("".join(json.dumps({"problem": "p", "solution": "s", "answer": a, "subject": "Algebra",
+                                                "level": 1, "unique_id": f"train/algebra/{i}.json"}) + "\n"
+                                    for i, a in enumerate(["3", "\\frac{1}{2}"])), encoding="utf-8")
+        set_gold = load_problems(problems)
+        ids = list(set_gold)
+        path = tmp / cfg["output"]["filename"].format(model_name="bf16", seed=0)
+        meta = {"smoke": False, "max_output_tokens": cap, "model_name": "bf16", "seed": 0, "problem_ids": ids,
+                "config": {**cfg, "dataset": str(problems)}}
+        path.with_suffix(".meta.json").write_text(json.dumps(meta))
+        path.write_text("".join(json.dumps({"problem_id": pid, "model_name": "bf16", "seed": 0,
+                                            "output_text": f"\\boxed{{{set_gold[pid] if i == 0 else '7'}}}",
+                                            "num_output_tokens": 10, "finish_reason": "stop"}) + "\n"
+                                for i, pid in enumerate(ids)), encoding="utf-8")
+        [summary] = grade_models(tmp, tmp / "results", ["bf16"], [0], set_gold, ids, cap, False, cfg,
+                                 PROBLEM_SET_KEYS)
+    assert summary["n_problems"] == 2 and summary["accuracy"]["mean"] == 0.5, summary["accuracy"]
+    print("6. --problems: gold from the problem file, stored dataset not compared")
     print("SELF-TEST PASSED")
 
 
@@ -260,8 +304,12 @@ def main():
     parser.add_argument("--models", nargs="+", help="default: all four models in configs/generation.yaml")
     parser.add_argument("--seeds", type=int, nargs="+", help="default: all seeds in configs/generation.yaml")
     parser.add_argument("--smoke", action="store_true", help="grade generate.py --smoke files into results/smoke/")
+    parser.add_argument("--problems", type=Path,
+                        help="grade another problem set, e.g. data/problem_sets/d_sel.jsonl, into results/d_sel/")
     parser.add_argument("--self-test", action="store_true", help="run the built-in tests; needs no outputs")
     args = parser.parse_args()
+    if args.problems and args.smoke:
+        parser.error("--problems and --smoke cannot be combined")
     cfg = yaml.safe_load((REPO / "configs" / "generation.yaml").read_text())
     if args.self_test:
         self_test(cfg)
@@ -270,16 +318,18 @@ def main():
     shared = os.environ.get("SHARED_DIR")
     out_dir = args.outputs or ((Path(shared) if shared else REPO) / "outputs")
     results = REPO / "results"
-    gold = load_gold(cfg)
-    problem_ids, cap = list(gold), cfg["sampling"]["max_new_tokens"]
+    gold = load_problems(args.problems) if args.problems else load_gold(cfg)
+    problem_ids, cap, keys = list(gold), cfg["sampling"]["max_new_tokens"], GENERATION_KEYS
+    if args.problems:  # e.g. outputs/d_sel/ -> results/d_sel/
+        out_dir, results, keys = out_dir / args.problems.stem, results / args.problems.stem, PROBLEM_SET_KEYS
     if args.smoke:  # generate.py --smoke: the first 5 problems, 512-token cap, in a smoke/ folder
         out_dir, results = out_dir / "smoke", results / "smoke"
         problem_ids, cap = problem_ids[:SMOKE_PROBLEMS], SMOKE_CAP
     models, seeds = args.models or cfg["output"]["model_names"], args.seeds or cfg["seeds"]
-    if sorted(seeds) != sorted(cfg["seeds"]) and not args.smoke:
+    if sorted(seeds) != sorted(cfg["seeds"]) and not args.smoke and not args.problems:
         results = results / "test"  # a partial run must not look like the real results
         print(f"WARNING: grading seeds {seeds}, not all of {cfg['seeds']}; writing to {results}")
-    summaries = grade_models(out_dir, results, models, seeds, gold, problem_ids, cap, args.smoke, cfg)
+    summaries = grade_models(out_dir, results, models, seeds, gold, problem_ids, cap, args.smoke, cfg, keys)
     print_table(summaries)
     print(f"Wrote {len(models)} grades and summary files to {results}")
 

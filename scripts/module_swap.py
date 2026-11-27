@@ -12,9 +12,22 @@ For each variant we run the same token sequence through the model (teacher forci
 the next-token distribution at chosen positions; KL(p_BF16 || p_Q) there measures how much
 the swapped block changes the model.
 
-Status: loading, swapping, next-token log-probs and KL; the scan loop comes next.
+Status: swapping, KL and the scan loop. G_Q joins once the scorer exists; it needs the swapped
+model, so it will run inside the same `with variant(...)` as the KL.
 
-Usage: python scripts/module_swap.py --quant CKPT_DIR --self-test
+Usage:
+  python scripts/module_swap.py --quant CKPT_DIR --self-test
+  python scripts/module_swap.py --quant CKPT_DIR --boundaries FILE --out FILE.jsonl
+
+Boundaries file (format proposed to the team, not yet agreed), one JSON object per trace:
+  problem_id  the problem's unique_id
+  input_ids   prompt tokens (built as in generate.py) followed by the BF16 trace's tokens
+  positions   sorted token indices to read; the logits at index t predict token t+1, so the
+              boundary after a prefix is the index of the prefix's last token
+Output, one row per trace and variant (the 56 single blocks, then "all" = the whole quantized
+model): problem_id, layer, block, n_positions, kl_mean, kl (per position, in nats). Keeping
+per-problem rows lets us average within each problem, then over problems, and bootstrap over
+problems, as in report Section 4.3. A .meta.json next to it records the inputs.
 
 Tool defaults we override: from_pretrained loads in bfloat16 (dtype=torch.bfloat16), the
 precision the checkpoints are stored in; the forward pass uses use_cache=False (no KV cache,
@@ -22,9 +35,16 @@ since every variant reruns the whole sequence) and logits_to_keep (lm_head only 
 positions we read).
 """
 import argparse
+import collections
 import contextlib
 import glob
+import hashlib
+import json
+import math
 import os
+import subprocess
+import tempfile
+import time
 
 import torch
 import yaml
@@ -104,6 +124,88 @@ def kl(logp_ref, logp_q):
     return (logp_ref.exp() * (logp_ref - logp_q)).sum(-1)
 
 
+def variants(n_layers):
+    """The 56 single-block variants, then "all" (the whole quantized model, Table 2's first row)."""
+    return [(layer, block) for layer in range(n_layers) for block in BLOCKS] + [(None, "all")]
+
+
+@contextlib.contextmanager
+def variant(model, quant, layer, block, n_layers):
+    """Inside the `with`, one block is quantized, or every block when block == "all"."""
+    if block == "all":
+        blocks = [(l, b) for l in range(n_layers) for b in BLOCKS]
+    else:
+        blocks = [(layer, block)]
+    with contextlib.ExitStack() as stack:  # on exit, undoes every swap in reverse order
+        for l, b in blocks:
+            stack.enter_context(swapped(model, quant, l, b))
+        yield
+
+
+def read_boundaries(path):
+    """Read and check the boundaries file; drop traces without positions (report Section 4.2)."""
+    rows, skipped = [], 0
+    for line in open(path):
+        r = json.loads(line)
+        pos = r["positions"]
+        if not pos:
+            skipped += 1
+            continue
+        assert pos == sorted(set(pos)) and pos[0] >= 0 and pos[-1] < len(r["input_ids"]), \
+            f"positions must be sorted, unique and inside input_ids ({r['problem_id']})"
+        rows.append(r)
+    assert len({r["problem_id"] for r in rows}) == len(rows), "a problem_id appears twice"
+    return rows, skipped
+
+
+def scan(model, quant, rows, n_layers, out):
+    """For each trace: BF16 log-probs once, then KL at the same positions for every variant."""
+    start = time.time()
+    for i, r in enumerate(rows, 1):
+        pos = r["positions"]
+        # Causal model: tokens after the last position cannot change its logits, so drop them.
+        ids = r["input_ids"][: pos[-1] + 1]
+        ref = next_token_logprobs(model, ids, pos)
+        for layer, block in variants(n_layers):
+            with variant(model, quant, layer, block, n_layers):
+                k = kl(ref, next_token_logprobs(model, ids, pos))
+            out.write(json.dumps({
+                "problem_id": r["problem_id"], "layer": layer, "block": block,
+                "n_positions": len(pos), "kl_mean": k.mean().item(),
+                # 6 significant digits, not 6 decimals: tiny KLs must not round to 0.
+                "kl": [float(f"{x:.6g}") for x in k.tolist()],
+            }) + "\n")
+        out.flush()  # if the run dies, every finished trace is already on disk
+        if i % 10 == 0 or i == len(rows):
+            print(f"{i}/{len(rows)} traces, {time.time() - start:.0f} s", flush=True)
+
+
+def summarize(path, top=5):
+    """Print each variant's KL averaged within each problem, then over problems."""
+    per_variant = collections.defaultdict(list)
+    for line in open(path):
+        r = json.loads(line)
+        per_variant[(r["layer"], r["block"])].append(r["kl_mean"])
+    means = {v: sum(x) / len(x) for v, x in per_variant.items()}
+    singles = sorted((v for v in means if v[1] != "all"), key=means.get, reverse=True)
+    print(f"mean KL over {len(per_variant[(None, 'all')])} traces: all blocks {means[(None, 'all')]:.4f}; "
+          f"largest single blocks:")
+    for layer, block in singles[:top]:
+        print(f"  layer {layer:2d} {block:4s} {means[(layer, block)]:.4f}")
+
+
+def write_meta(path, args, n_traces, skipped):
+    """Record what the scan read, so a results file can be traced back to its inputs."""
+    commit = subprocess.run(["git", "-C", REPO, "rev-parse", "--short", "HEAD"],
+                            capture_output=True, text=True).stdout.strip()
+    meta = {"quant": os.path.abspath(args.quant), "boundaries": os.path.abspath(args.boundaries),
+            "boundaries_sha256": hashlib.sha256(open(args.boundaries, "rb").read()).hexdigest(),
+            "traces": n_traces, "skipped_without_positions": skipped, "git_commit": commit,
+            "started": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    with open(path, "w") as f:
+        json.dump(meta, f, indent=2)
+
+
 def test_weights(model, quant, n_layers):
     """Swap and restore every block; check what changes inside the `with` and that nothing leaks."""
     assert len(quant) == n_layers * 9, len(quant)
@@ -149,10 +251,7 @@ def test_logits(model, quant, quant_dir, ids, positions, n_layers):
     # If two identical forward passes differed, every KL would carry a noise floor.
     assert torch.equal(ref, again) and kl(ref, again).abs().max() == 0, "forward pass not deterministic"
 
-    with contextlib.ExitStack() as stack:  # enter all 56 swaps; they are undone in reverse on exit
-        for layer in range(n_layers):
-            for block in BLOCKS:
-                stack.enter_context(swapped(model, quant, layer, block))
+    with variant(model, quant, None, "all", n_layers):
         all_swapped = next_token_logprobs(model, ids, positions)
     assert torch.equal(next_token_logprobs(model, ids, positions), ref), "output not BF16 after restore"
 
@@ -167,16 +266,49 @@ def test_logits(model, quant, quant_dir, ids, positions, n_layers):
     with swapped(model, quant, last, "mlp"):
         one = kl(ref, next_token_logprobs(model, ids, positions)).mean().item()
     assert one > 0, "swapping one block changed nothing"
+    kl_all = kl(ref, all_swapped).mean().item()
     print(f"PASS: KL 0 with no swap; all 56 swapped = fake-quant model exactly; output BF16 again "
           f"after restore. Mean KL over {len(positions)} positions: all 56 blocks "
-          f"{kl(ref, all_swapped).mean().item():.4f}, layer {last} MLP alone {one:.4f}")
+          f"{kl_all:.4f}, layer {last} MLP alone {one:.4f}")
+    return kl_all, one
+
+
+def test_scan(model, quant, ids, positions, n_layers, expect_all, expect_one):
+    """Run the scan on the sample trace; its rows must agree with test_logits' numbers."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "scan.jsonl")
+        with open(path, "w") as out:
+            scan(model, quant, [{"problem_id": "sample", "input_ids": ids, "positions": positions}],
+                 n_layers, out)
+        rows = [json.loads(line) for line in open(path)]
+        summarize(path)
+    by_variant = {(r["layer"], r["block"]): r for r in rows}
+    assert len(rows) == len(by_variant) and set(by_variant) == set(variants(n_layers)), \
+        "the scan must write each of the 57 variants exactly once"
+    got_all = by_variant[(None, "all")]["kl_mean"]
+    got_one = by_variant[(n_layers - 1, "mlp")]["kl_mean"]
+    # Close, not bit-equal: the scan drops the tokens after the last position, and attention on a
+    # shorter sequence can round differently.
+    assert math.isclose(got_all, expect_all, rel_tol=1e-3), (got_all, expect_all)
+    assert math.isclose(got_one, expect_one, rel_tol=1e-3), (got_one, expect_one)
+    print(f"PASS: scan wrote all {len(rows)} variants once; its KLs match the direct computation "
+          f"(all {got_all:.4f} vs {expect_all:.4f}, layer {n_layers - 1} MLP {got_one:.4f} vs {expect_one:.4f})")
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--quant", required=True, help="fake-quant (BF16) checkpoint directory")
-    ap.add_argument("--self-test", action="store_true", help="check swapping and restoring")
+    ap.add_argument("--self-test", action="store_true", help="check swapping, KL and the scan")
+    ap.add_argument("--boundaries", help="boundaries JSONL (format in the header)")
+    ap.add_argument("--out", help="scan output JSONL; an existing file is never overwritten")
     args = ap.parse_args()
+    # Check the arguments before the slow model load.
+    if not args.self_test:
+        if not (args.boundaries and args.out):
+            ap.error("--boundaries and --out are required unless --self-test is given")
+        if os.path.exists(args.out):
+            raise SystemExit(f"{args.out} exists; not overwriting it")
+        rows, skipped = read_boundaries(args.boundaries)
 
     cfg = yaml.safe_load(open(os.path.join(REPO, "configs", "generation.yaml")))
     model = AutoModelForCausalLM.from_pretrained(cfg["model_id"], dtype=torch.bfloat16).to("cuda").eval()
@@ -188,9 +320,16 @@ def main():
         ids, n_prompt = sample_ids(AutoTokenizer.from_pretrained(cfg["model_id"]), cfg)
         # From the prompt's last token (predicts the first trace token) to the second-to-last token.
         positions = list(range(n_prompt - 1, len(ids) - 1))
-        test_logits(model, quant, args.quant, ids, positions, n_layers)
-    else:
-        raise SystemExit("Only --self-test exists so far; the scan loop is the next step.")
+        kl_all, one = test_logits(model, quant, args.quant, ids, positions, n_layers)
+        test_scan(model, quant, ids, positions, n_layers, kl_all, one)
+        return
+
+    print(f"{len(rows)} traces ({skipped} without positions skipped), {len(variants(n_layers))} variants")
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+    write_meta(os.path.splitext(args.out)[0] + ".meta.json", args, len(rows), skipped)
+    with open(args.out, "w") as out:
+        scan(model, quant, rows, n_layers, out)
+    summarize(args.out)
 
 
 if __name__ == "__main__":

@@ -19,15 +19,17 @@ Usage:
   python scripts/module_swap.py --quant CKPT_DIR --self-test
   python scripts/module_swap.py --quant CKPT_DIR --boundaries FILE --out FILE.jsonl
 
-Boundaries file (format proposed to the team, not yet agreed), one JSON object per trace:
+Boundaries file (written by make_boundaries.py), one JSON object per trace; a problem can have
+up to three traces, one per seed:
   problem_id  the problem's unique_id
+  seed        the seed of the BF16 trace
   input_ids   prompt tokens (built as in generate.py) followed by the BF16 trace's tokens
   positions   sorted token indices to read; the logits at index t predict token t+1, so the
               boundary after a prefix is the index of the prefix's last token
 Output, one row per trace and variant (the 56 single blocks, then "all" = the whole quantized
-model): problem_id, layer, block, n_positions, kl_mean, kl (per position, in nats). Keeping
-per-problem rows lets us average within each problem, then over problems, and bootstrap over
-problems, as in report Section 4.3. A .meta.json next to it records the inputs.
+model): problem_id, seed, layer, block, n_positions, kl_mean, kl (per position, in nats).
+Keeping per-trace rows lets us average within each problem, then over problems, and bootstrap
+over problems, as in report Section 4.3. A .meta.json next to it records the inputs.
 
 Tool defaults we override: from_pretrained loads in bfloat16 (dtype=torch.bfloat16), the
 precision the checkpoints are stored in; the forward pass uses use_cache=False (no KV cache,
@@ -154,7 +156,7 @@ def read_boundaries(path):
         assert pos == sorted(set(pos)) and pos[0] >= 0 and pos[-1] < len(r["input_ids"]), \
             f"positions must be sorted, unique and inside input_ids ({r['problem_id']})"
         rows.append(r)
-    assert len({r["problem_id"] for r in rows}) == len(rows), "a problem_id appears twice"
+    assert len({(r["problem_id"], r["seed"]) for r in rows}) == len(rows), "a trace appears twice"
     return rows, skipped
 
 
@@ -170,7 +172,7 @@ def scan(model, quant, rows, n_layers, out):
             with variant(model, quant, layer, block, n_layers):
                 k = kl(ref, next_token_logprobs(model, ids, pos))
             out.write(json.dumps({
-                "problem_id": r["problem_id"], "layer": layer, "block": block,
+                "problem_id": r["problem_id"], "seed": r["seed"], "layer": layer, "block": block,
                 "n_positions": len(pos), "kl_mean": k.mean().item(),
                 # 6 significant digits, not 6 decimals: tiny KLs must not round to 0.
                 "kl": [float(f"{x:.6g}") for x in k.tolist()],
@@ -181,14 +183,18 @@ def scan(model, quant, rows, n_layers, out):
 
 
 def summarize(path, top=5):
-    """Print each variant's KL averaged within each problem, then over problems."""
-    per_variant = collections.defaultdict(list)
+    """Print each variant's KL averaged over the boundaries within each problem, then over problems."""
+    # per_variant[variant][problem_id] = [sum of KL over its boundaries, number of boundaries],
+    # pooled over the problem's traces (seeds).
+    per_variant = collections.defaultdict(lambda: collections.defaultdict(lambda: [0.0, 0]))
     for line in open(path):
         r = json.loads(line)
-        per_variant[(r["layer"], r["block"])].append(r["kl_mean"])
-    means = {v: sum(x) / len(x) for v, x in per_variant.items()}
+        pooled = per_variant[(r["layer"], r["block"])][r["problem_id"]]
+        pooled[0] += r["kl_mean"] * r["n_positions"]
+        pooled[1] += r["n_positions"]
+    means = {v: sum(s / n for s, n in problems.values()) / len(problems) for v, problems in per_variant.items()}
     singles = sorted((v for v in means if v[1] != "all"), key=means.get, reverse=True)
-    print(f"mean KL over {len(per_variant[(None, 'all')])} traces: all blocks {means[(None, 'all')]:.4f}; "
+    print(f"mean KL over {len(per_variant[(None, 'all')])} problems: all blocks {means[(None, 'all')]:.4f}; "
           f"largest single blocks:")
     for layer, block in singles[:top]:
         print(f"  layer {layer:2d} {block:4s} {means[(layer, block)]:.4f}")
@@ -278,7 +284,7 @@ def test_scan(model, quant, ids, positions, n_layers, expect_all, expect_one):
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "scan.jsonl")
         with open(path, "w") as out:
-            scan(model, quant, [{"problem_id": "sample", "input_ids": ids, "positions": positions}],
+            scan(model, quant, [{"problem_id": "sample", "seed": 0, "input_ids": ids, "positions": positions}],
                  n_layers, out)
         rows = [json.loads(line) for line in open(path)]
         summarize(path)

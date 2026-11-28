@@ -37,7 +37,7 @@ agreement, and note the change in the commit message.
 configs/      agreed settings (shared, change by agreement only)
 scripts/      code; see scripts/README.md for who writes what
 docs/         AI-use log and GPU log (needed for report Sections 6 and 7)
-data/         calibration sets           (not committed)
+data/         calibration set, problem sets (not committed; shared through Drive)
 checkpoints/  quantized models           (not committed)
 outputs/      generation JSONL files     (not committed; each owner keeps their own)
 results/      per-output grades, summaries and Table 1 (committed)
@@ -49,7 +49,7 @@ results/      per-output grades, summaries and Table 1 (committed)
   pull request into `main`; someone else skims it before merging.
 - Large files stay out of git. Checkpoints and generation outputs stay with
   their owner; keep them, since later analyses need the full outputs. The
-  calibration set is the only one passed around, through the team Google Drive
-  folder.
+  calibration set and the problem sets (D_sel and held-out; rules in
+  `scripts/README.md`) are passed around through the team Google Drive folder.
 - Log every GPU job in `docs/gpu_log.md` and every substantial AI assist in
   `docs/ai_use_log.md` as you go.

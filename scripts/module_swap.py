@@ -12,12 +12,21 @@ For each variant we run the same token sequence through the model (teacher forci
 the next-token distribution at chosen positions; KL(p_BF16 || p_Q) there measures how much
 the swapped block changes the model.
 
+Upgrade scan (--base, report Section 4.4): the variants start from another fake-quant model
+instead of BF16. Every block first holds the --base weights (uniform GPTQ-W3), each variant then
+puts --quant weights (GPTQ-W4) into its block on top, and KL is still measured against BF16. A
+block's benefit is the "none" variant's KL (uniform W3) minus the KL with that block upgraded.
+This needs its own scan: quantization errors are not additive, so the block that hurts most when
+quantized alone in BF16 need not help most when upgraded alone in W3.
+
 Status: swapping, KL and the scan loop. G_Q joins once the scorer exists; it needs the swapped
 model, so it will run inside the same `with variant(...)` as the KL.
 
 Usage:
   python scripts/module_swap.py --quant CKPT_DIR --self-test
   python scripts/module_swap.py --quant CKPT_DIR --boundaries FILE --out FILE.jsonl
+  python scripts/module_swap.py --base W3_DIR --quant W4_DIR --self-test
+  python scripts/module_swap.py --base W3_DIR --quant W4_DIR --boundaries FILE --out FILE.jsonl
 
 Boundaries file (written by make_boundaries.py), one JSON object per trace; a problem can have
 up to three traces, one per seed:
@@ -26,8 +35,9 @@ up to three traces, one per seed:
   input_ids   prompt tokens (built as in generate.py) followed by the BF16 trace's tokens
   positions   sorted token indices to read; the logits at index t predict token t+1, so the
               boundary after a prefix is the index of the prefix's last token
-Output, one row per trace and variant (the 56 single blocks, then "all" = the whole quantized
-model): problem_id, seed, layer, block, n_positions, kl_mean, kl (per position, in nats).
+Output, one row per trace and variant: "none" (nothing swapped: BF16 itself, so KL 0, or the
+uniform --base model), the 56 single blocks, then "all" (every block swapped: the whole --quant
+model). Fields: problem_id, seed, layer, block, n_positions, kl_mean, kl (per position, in nats).
 Keeping per-trace rows lets us average within each problem, then over problems, and bootstrap
 over problems, as in report Section 4.3. A .meta.json next to it records the inputs.
 
@@ -70,7 +80,11 @@ def param_names(layer, block):
 
 
 def load_quant_weights(ckpt_dir, n_layers):
-    """Read only the block weights (n_layers x 9 tensors) from a fake-quant checkpoint, on CPU."""
+    """Read only the block weights (n_layers x 9 tensors) from a fake-quant checkpoint, on CPU.
+
+    safetensors maps the file into memory, so the bytes are read from disk on first use: the
+    first swaps of a checkpoint that is not in the page cache can take minutes on a slow disk.
+    """
     wanted = {n for i in range(n_layers) for b in BLOCKS for n in param_names(i, b)}
     out = {}
     for f in sorted(glob.glob(os.path.join(ckpt_dir, "*.safetensors"))):
@@ -86,14 +100,15 @@ def load_quant_weights(ckpt_dir, n_layers):
 
 @contextlib.contextmanager
 def swapped(model, quant, layer, block):
-    """Inside the `with`, one block holds quantized weights; on exit the BF16 weights come back.
+    """Inside the `with`, one block holds quantized weights; on exit its previous weights come back
+    (BF16, or the base model's in an upgrade scan).
 
-    The copy-in sits inside `try`, so the BF16 weights are restored even if it fails halfway
+    The copy-in sits inside `try`, so the previous weights are restored even if it fails halfway
     or the code inside the `with` raises; later variants never see a half-swapped model.
     """
     names = param_names(layer, block)
     params = [model.get_parameter(n) for n in names]
-    originals = [p.detach().to("cpu", copy=True) for p in params]  # BF16 copies to restore
+    originals = [p.detach().to("cpu", copy=True) for p in params]  # copies of the weights to restore
     try:
         with torch.no_grad():  # parameters require grad, so in-place copies need no_grad
             for n, p in zip(names, params):
@@ -127,15 +142,18 @@ def kl(logp_ref, logp_q):
 
 
 def variants(n_layers):
-    """The 56 single-block variants, then "all" (the whole quantized model, Table 2's first row)."""
-    return [(layer, block) for layer in range(n_layers) for block in BLOCKS] + [(None, "all")]
+    """"none" (the starting model), the 56 single blocks, then "all" (Table 2's first row)."""
+    singles = [(layer, block) for layer in range(n_layers) for block in BLOCKS]
+    return [(None, "none")] + singles + [(None, "all")]
 
 
 @contextlib.contextmanager
 def variant(model, quant, layer, block, n_layers):
-    """Inside the `with`, one block is quantized, or every block when block == "all"."""
+    """Inside the `with`, one block holds `quant`'s weights, or every block ("all"), or none ("none")."""
     if block == "all":
         blocks = [(l, b) for l in range(n_layers) for b in BLOCKS]
+    elif block == "none":
+        blocks = []
     else:
         blocks = [(layer, block)]
     with contextlib.ExitStack() as stack:  # on exit, undoes every swap in reverse order
@@ -160,30 +178,43 @@ def read_boundaries(path):
     return rows, skipped
 
 
-def scan(model, quant, rows, n_layers, out):
-    """For each trace: BF16 log-probs once, then KL at the same positions for every variant."""
+def scan(model, quant, rows, n_layers, out, base=None):
+    """For each trace: BF16 log-probs once, then KL at the same positions for every variant.
+
+    With a base (upgrade scan), every block holds the base weights while the variants run, so
+    each variant puts `quant`'s weights in on top of the base; the reference stays BF16.
+    """
     start = time.time()
     for i, r in enumerate(rows, 1):
         pos = r["positions"]
         # Causal model: tokens after the last position cannot change its logits, so drop them.
         ids = r["input_ids"][: pos[-1] + 1]
-        ref = next_token_logprobs(model, ids, pos)
-        for layer, block in variants(n_layers):
-            with variant(model, quant, layer, block, n_layers):
-                k = kl(ref, next_token_logprobs(model, ids, pos))
-            out.write(json.dumps({
-                "problem_id": r["problem_id"], "seed": r["seed"], "layer": layer, "block": block,
-                "n_positions": len(pos), "kl_mean": k.mean().item(),
-                # 6 significant digits, not 6 decimals: tiny KLs must not round to 0.
-                "kl": [float(f"{x:.6g}") for x in k.tolist()],
-            }) + "\n")
+        ref = next_token_logprobs(model, ids, pos)  # still BF16: the base goes in after this
+        # The base goes in and out once per trace, so the next trace's reference is BF16 again.
+        if base is not None:
+            start_from = variant(model, base, None, "all", n_layers)
+        else:
+            start_from = contextlib.nullcontext()  # start from BF16: nothing to swap in
+        with start_from:
+            for layer, block in variants(n_layers):
+                with variant(model, quant, layer, block, n_layers):
+                    k = kl(ref, next_token_logprobs(model, ids, pos))
+                out.write(json.dumps({
+                    "problem_id": r["problem_id"], "seed": r["seed"], "layer": layer, "block": block,
+                    "n_positions": len(pos), "kl_mean": k.mean().item(),
+                    # 6 significant digits, not 6 decimals: tiny KLs must not round to 0.
+                    "kl": [float(f"{x:.6g}") for x in k.tolist()],
+                }) + "\n")
         out.flush()  # if the run dies, every finished trace is already on disk
         if i % 10 == 0 or i == len(rows):
             print(f"{i}/{len(rows)} traces, {time.time() - start:.0f} s", flush=True)
 
 
-def summarize(path, top=5):
-    """Print each variant's KL averaged over the boundaries within each problem, then over problems."""
+def variant_means(path):
+    """Each variant's KL averaged over the boundaries within each problem, then over problems.
+
+    Returns ({(layer, block): mean KL}, number of problems). build_mixed.py ranks blocks with it.
+    """
     # per_variant[variant][problem_id] = [sum of KL over its boundaries, number of boundaries],
     # pooled over the problem's traces (seeds).
     per_variant = collections.defaultdict(lambda: collections.defaultdict(lambda: [0.0, 0]))
@@ -192,19 +223,40 @@ def summarize(path, top=5):
         pooled = per_variant[(r["layer"], r["block"])][r["problem_id"]]
         pooled[0] += r["kl_mean"] * r["n_positions"]
         pooled[1] += r["n_positions"]
+    n_problems = {len(problems) for problems in per_variant.values()}
+    assert len(n_problems) == 1, "variants cover different problems: is the scan file complete?"
     means = {v: sum(s / n for s, n in problems.values()) / len(problems) for v, problems in per_variant.items()}
-    singles = sorted((v for v in means if v[1] != "all"), key=means.get, reverse=True)
-    print(f"mean KL over {len(per_variant[(None, 'all')])} problems: all blocks {means[(None, 'all')]:.4f}; "
-          f"largest single blocks:")
-    for layer, block in singles[:top]:
-        print(f"  layer {layer:2d} {block:4s} {means[(layer, block)]:.4f}")
+    return means, n_problems.pop()
+
+
+def summarize(path, from_base=False, top=5):
+    """Print each variant's mean KL (see variant_means) and the blocks that matter most.
+
+    From BF16, the largest single-block KLs are the most damaging blocks. From a base, a block's
+    benefit is the drop from the "none" KL (the uniform base) when that block alone is upgraded.
+    """
+    means, n_problems = variant_means(path)
+    none = means[(None, "none")]
+    singles = [v for v in means if v[0] is not None]
+    print(f"mean KL over {n_problems} problems: nothing swapped {none:.4f}, "
+          f"every block swapped {means[(None, 'all')]:.4f}")
+    if from_base:
+        print("largest drops in KL when one block alone is upgraded:")
+        for layer, block in sorted(singles, key=means.get)[:top]:  # smallest KL = largest drop
+            print(f"  layer {layer:2d} {block:4s} {none - means[(layer, block)]:.4f}")
+    else:
+        print("largest single blocks:")
+        for layer, block in sorted(singles, key=means.get, reverse=True)[:top]:
+            print(f"  layer {layer:2d} {block:4s} {means[(layer, block)]:.4f}")
 
 
 def write_meta(path, args, n_traces, skipped):
     """Record what the scan read, so a results file can be traced back to its inputs."""
-    commit = subprocess.run(["git", "-C", REPO, "rev-parse", "--short", "HEAD"],
+    # e.g. "32da3c7-dirty" when the working tree has uncommitted changes, so a draft run is visible
+    commit = subprocess.run(["git", "-C", REPO, "describe", "--always", "--dirty"],
                             capture_output=True, text=True).stdout.strip()
-    meta = {"quant": os.path.abspath(args.quant), "boundaries": os.path.abspath(args.boundaries),
+    meta = {"base": os.path.abspath(args.base) if args.base else None,  # None: starts from BF16
+            "quant": os.path.abspath(args.quant), "boundaries": os.path.abspath(args.boundaries),
             "boundaries_sha256": hashlib.sha256(open(args.boundaries, "rb").read()).hexdigest(),
             "traces": n_traces, "skipped_without_positions": skipped, "git_commit": commit,
             "started": time.strftime("%Y-%m-%dT%H:%M:%S")}
@@ -279,36 +331,83 @@ def test_logits(model, quant, quant_dir, ids, positions, n_layers):
     return kl_all, one
 
 
-def test_scan(model, quant, ids, positions, n_layers, expect_all, expect_one):
-    """Run the scan on the sample trace; its rows must agree with test_logits' numbers."""
+def test_base(model, base, quant, base_dir, ids, positions, n_layers):
+    """Upgrade scan: "none" is exactly the --base model, "all" exactly the --quant model, an
+    upgrade restores the base's weights (not BF16's), and the output is BF16 again at the end.
+
+    Returns the KLs that test_scan should find for "none", "all" and the last layer's MLP.
+    """
+    ref = next_token_logprobs(model, ids, positions)
+    with variant(model, quant, None, "all", n_layers):
+        quant_only = next_token_logprobs(model, ids, positions)  # = the --quant model (test_logits)
+    last = n_layers - 1
+    with variant(model, base, None, "all", n_layers):
+        none = next_token_logprobs(model, ids, positions)
+        with variant(model, quant, None, "all", n_layers):
+            # Every base weight must be overwritten, the norms included.
+            assert torch.equal(next_token_logprobs(model, ids, positions), quant_only), \
+                "base weights leak into the 'all' variant"
+        with variant(model, quant, last, "mlp", n_layers):
+            one = next_token_logprobs(model, ids, positions)
+        for n in param_names(last, "mlp"):
+            assert torch.equal(model.get_parameter(n).cpu(), base[n]), f"upgrade did not restore the base: {n}"
+    assert torch.equal(next_token_logprobs(model, ids, positions), ref), "output not BF16 after the base is removed"
+
+    direct_model = AutoModelForCausalLM.from_pretrained(base_dir, dtype=torch.bfloat16).to("cuda").eval()
+    direct = next_token_logprobs(direct_model, ids, positions)
+    del direct_model
+    torch.cuda.empty_cache()
+    diff = (none - direct).abs().max().item()
+    assert diff == 0, f"all 56 base blocks swapped differs from loading {base_dir} directly (max |diff| {diff:.2e})"
+
+    expect = {(None, "none"): kl(ref, none).mean().item(), (None, "all"): kl(ref, quant_only).mean().item(),
+              (last, "mlp"): kl(ref, one).mean().item()}
+    assert expect[(last, "mlp")] != expect[(None, "none")], "upgrading one block changed nothing"
+    print(f"PASS: from the base, nothing swapped = {base_dir} exactly; every block swapped = --quant model "
+          f"exactly; an upgrade restores the base weights; output BF16 again afterwards. Mean KL: base "
+          f"{expect[(None, 'none')]:.4f}, base with layer {last} MLP upgraded {expect[(last, 'mlp')]:.4f}")
+    return expect
+
+
+def test_scan(model, quant, ids, positions, n_layers, expect, base=None):
+    """Run the scan on the sample trace; its rows must agree with the KLs computed directly.
+
+    `expect` maps a variant to its directly computed mean KL.
+    """
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "scan.jsonl")
         with open(path, "w") as out:
             scan(model, quant, [{"problem_id": "sample", "seed": 0, "input_ids": ids, "positions": positions}],
-                 n_layers, out)
+                 n_layers, out, base)
         rows = [json.loads(line) for line in open(path)]
-        summarize(path)
+        summarize(path, from_base=base is not None)
     by_variant = {(r["layer"], r["block"]): r for r in rows}
     assert len(rows) == len(by_variant) and set(by_variant) == set(variants(n_layers)), \
-        "the scan must write each of the 57 variants exactly once"
-    got_all = by_variant[(None, "all")]["kl_mean"]
-    got_one = by_variant[(n_layers - 1, "mlp")]["kl_mean"]
-    # Close, not bit-equal: the scan drops the tokens after the last position, and attention on a
-    # shorter sequence can round differently.
-    assert math.isclose(got_all, expect_all, rel_tol=1e-3), (got_all, expect_all)
-    assert math.isclose(got_one, expect_one, rel_tol=1e-3), (got_one, expect_one)
+        f"the scan must write each of the {len(variants(n_layers))} variants exactly once"
+    found = []
+    for (layer, block), want in expect.items():
+        got = by_variant[(layer, block)]["kl_mean"]
+        # Close, not bit-equal: the scan drops the tokens after the last position, and attention on
+        # a shorter sequence can round differently. An expected 0 must come out exactly 0 (isclose
+        # with only rel_tol accepts nothing else).
+        assert math.isclose(got, want, rel_tol=1e-3), (layer, block, got, want)
+        name = block if layer is None else f"layer {layer} {block}"
+        found.append(f"{name} {got:.4f} vs {want:.4f}")
     print(f"PASS: scan wrote all {len(rows)} variants once; its KLs match the direct computation "
-          f"(all {got_all:.4f} vs {expect_all:.4f}, layer {n_layers - 1} MLP {got_one:.4f} vs {expect_one:.4f})")
+          f"({', '.join(found)})")
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--quant", required=True, help="fake-quant (BF16) checkpoint directory")
+    ap.add_argument("--base", help="fake-quant checkpoint to start from instead of BF16 (upgrade scan)")
     ap.add_argument("--self-test", action="store_true", help="check swapping, KL and the scan")
     ap.add_argument("--boundaries", help="boundaries JSONL (format in the header)")
     ap.add_argument("--out", help="scan output JSONL; an existing file is never overwritten")
     args = ap.parse_args()
     # Check the arguments before the slow model load.
+    if args.base and os.path.realpath(args.base) == os.path.realpath(args.quant):
+        ap.error("--base and --quant are the same checkpoint")
     if not args.self_test:
         if not (args.boundaries and args.out):
             ap.error("--boundaries and --out are required unless --self-test is given")
@@ -320,6 +419,7 @@ def main():
     model = AutoModelForCausalLM.from_pretrained(cfg["model_id"], dtype=torch.bfloat16).to("cuda").eval()
     n_layers = model.config.num_hidden_layers
     quant = load_quant_weights(args.quant, n_layers)
+    base = load_quant_weights(args.base, n_layers) if args.base else None
 
     if args.self_test:
         test_weights(model, quant, n_layers)
@@ -327,15 +427,22 @@ def main():
         # From the prompt's last token (predicts the first trace token) to the second-to-last token.
         positions = list(range(n_prompt - 1, len(ids) - 1))
         kl_all, one = test_logits(model, quant, args.quant, ids, positions, n_layers)
-        test_scan(model, quant, ids, positions, n_layers, kl_all, one)
+        # From BF16, "none" is BF16 itself, so its KL must be exactly 0.
+        test_scan(model, quant, ids, positions, n_layers,
+                  {(None, "none"): 0.0, (None, "all"): kl_all, (n_layers - 1, "mlp"): one})
+        if base is not None:
+            test_weights(model, base, n_layers)
+            expect = test_base(model, base, quant, args.base, ids, positions, n_layers)
+            test_scan(model, quant, ids, positions, n_layers, expect, base)
         return
 
-    print(f"{len(rows)} traces ({skipped} without positions skipped), {len(variants(n_layers))} variants")
+    start = f", starting from {args.base}" if base is not None else ", starting from BF16"
+    print(f"{len(rows)} traces ({skipped} without positions skipped), {len(variants(n_layers))} variants{start}")
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     write_meta(os.path.splitext(args.out)[0] + ".meta.json", args, len(rows), skipped)
     with open(args.out, "w") as out:
-        scan(model, quant, rows, n_layers, out)
-    summarize(args.out)
+        scan(model, quant, rows, n_layers, out, base)
+    summarize(args.out, from_base=base is not None)
 
 
 if __name__ == "__main__":

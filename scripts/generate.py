@@ -5,6 +5,7 @@ Run from the repository with its pinned Python environment:
   .venv/bin/python scripts/generate.py --model-name bf16 --seed 0
   .venv/bin/python scripts/generate.py --model-name bf16 --seed 0 --resume
   .venv/bin/python scripts/generate.py --model-name gptq-w4 --model PATH --seed 0
+  .venv/bin/python scripts/generate.py --model-name mixed-kl-3.25 --model PATH --seed 0
 
 Set SHARED_DIR to a persistent folder, or pass --output-dir. Smoke runs always
 go into a smoke/ subfolder and use five problems with a 512-token output cap.
@@ -27,6 +28,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import time
 from importlib.metadata import version
 
@@ -36,6 +38,18 @@ FIELDS = {
     "problem_id", "model_name", "seed", "output_text",
     "num_output_tokens", "finish_reason",
 }
+TABLE1_MODELS = ["bf16", "gptq-w4", "gptq-w3", "awq-w3"]
+# Mixed-precision models (report Section 4.4, Table 3): "mixed-", the ranking that chose the
+# upgraded blocks, and the bit budget, e.g. mixed-kl-3.25 (KL-guided) or mixed-stop-3.25.
+MIXED_MODEL = re.compile(r"mixed-[a-z0-9]+-3\.(25|5)")
+
+
+def model_name(name):
+    """--model-name: a Table 1 model or a mixed-precision model; it also names the output file."""
+    if name in TABLE1_MODELS or MIXED_MODEL.fullmatch(name):
+        return name
+    raise argparse.ArgumentTypeError(
+        f"{name!r} is not one of {TABLE1_MODELS} or mixed-<ranking>-<3.25 or 3.5>")
 
 
 def digest(value):
@@ -45,8 +59,8 @@ def digest(value):
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--model-name", required=True,
-                        choices=["bf16", "gptq-w4", "gptq-w3", "awq-w3"])
+    parser.add_argument("--model-name", required=True, type=model_name,
+                        help=f"one of {', '.join(TABLE1_MODELS)}, or mixed-<ranking>-<budget>, e.g. mixed-kl-3.25")
     parser.add_argument("--model", help="Checkpoint directory or HF model ID; required for quantized models")
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--config", type=Path, default=REPO / "configs/generation.yaml")

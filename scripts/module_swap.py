@@ -19,8 +19,9 @@ block's benefit is the "none" variant's KL (uniform W3) minus the KL with that b
 This needs its own scan: quantization errors are not additive, so the block that hurts most when
 quantized alone in BF16 need not help most when upgraded alone in W3.
 
-Status: swapping, KL and the scan loop. G_Q joins once the scorer exists; it needs the swapped
-model, so it will run inside the same `with variant(...)` as the KL.
+Stopping score (--gq, scorer.py, report Section 4.2): the same forward pass also gives log h_M(b)
+at every position. The pass then appends each boundary's **Final Answer** tokens behind a tree
+attention mask (see scorer.py), so its KLs can differ from a scan without --gq in the last digits.
 
 Usage:
   python scripts/module_swap.py --quant CKPT_DIR --self-test
@@ -38,6 +39,9 @@ up to three traces, one per seed:
 Output, one row per trace and variant: "none" (nothing swapped: BF16 itself, so KL 0, or the
 uniform --base model), the 56 single blocks, then "all" (every block swapped: the whole --quant
 model). Fields: problem_id, seed, layer, block, n_positions, kl_mean, kl (per position, in nats).
+With --gq also: gq (log(h_BF16 / h_variant) per position; > 0 means less willing to stop than
+BF16), gq_mean, log_h (log h_variant per position) and final_from (index of the first position at
+or after the "**Final Answer**" line, or null; positions from there on come after the stop).
 Keeping per-trace rows lets us average within each problem, then over problems, and bootstrap
 over problems, as in report Section 4.3. A .meta.json next to it records the inputs.
 
@@ -62,6 +66,8 @@ import torch
 import yaml
 from safetensors import safe_open
 from transformers import AutoModelForCausalLM, AutoTokenizer
+
+import scorer  # the stopping score h_M and G_Q (--gq)
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -178,18 +184,28 @@ def read_boundaries(path):
     return rows, skipped
 
 
-def scan(model, quant, rows, n_layers, out, base=None):
+def read_positions(model, ids, pos, paths):
+    """Next-token log-probs at the positions, and log h_M there when the stopping score is on."""
+    if paths is None:
+        return next_token_logprobs(model, ids, pos), None
+    logp, log_h, _ = scorer.forward(model, ids, pos, paths)
+    return logp, log_h
+
+
+def scan(model, quant, rows, n_layers, out, base=None, paths=None):
     """For each trace: BF16 log-probs once, then KL at the same positions for every variant.
 
     With a base (upgrade scan), every block holds the base weights while the variants run, so
     each variant puts `quant`'s weights in on top of the base; the reference stays BF16.
+    With `paths` (scorer.marker_paths), G_Q too, from the same forward passes and against BF16.
     """
     start = time.time()
     for i, r in enumerate(rows, 1):
         pos = r["positions"]
         # Causal model: tokens after the last position cannot change its logits, so drop them.
         ids = r["input_ids"][: pos[-1] + 1]
-        ref = next_token_logprobs(model, ids, pos)  # still BF16: the base goes in after this
+        ref, ref_h = read_positions(model, ids, pos, paths)  # still BF16: the base goes in after this
+        final = scorer.final_from(ids, pos, paths) if paths is not None else None
         # The base goes in and out once per trace, so the next trace's reference is BF16 again.
         if base is not None:
             start_from = variant(model, base, None, "all", n_layers)
@@ -198,22 +214,30 @@ def scan(model, quant, rows, n_layers, out, base=None):
         with start_from:
             for layer, block in variants(n_layers):
                 with variant(model, quant, layer, block, n_layers):
-                    k = kl(ref, next_token_logprobs(model, ids, pos))
-                out.write(json.dumps({
+                    logp, log_h = read_positions(model, ids, pos, paths)
+                    k = kl(ref, logp)
+                row = {
                     "problem_id": r["problem_id"], "seed": r["seed"], "layer": layer, "block": block,
                     "n_positions": len(pos), "kl_mean": k.mean().item(),
                     # 6 significant digits, not 6 decimals: tiny KLs must not round to 0.
                     "kl": [float(f"{x:.6g}") for x in k.tolist()],
-                }) + "\n")
+                }
+                if paths is not None:
+                    g = ref_h - log_h  # log(h_BF16 / h_variant) at each position
+                    row.update({"gq_mean": g.mean().item(), "gq": [float(f"{x:.6g}") for x in g.tolist()],
+                                "log_h": [float(f"{x:.6g}") for x in log_h.tolist()], "final_from": final})
+                out.write(json.dumps(row) + "\n")
         out.flush()  # if the run dies, every finished trace is already on disk
         if i % 10 == 0 or i == len(rows):
             print(f"{i}/{len(rows)} traces, {time.time() - start:.0f} s", flush=True)
 
 
-def variant_means(path):
-    """Each variant's KL averaged over the boundaries within each problem, then over problems.
+def variant_means(path, field="kl", before_final=False):
+    """Each variant's KL (field="gq": G_Q) averaged over the boundaries within each problem, then
+    over problems. before_final=True keeps only the positions before the "**Final Answer**" line
+    (scan rows with final_from); problems left without positions are skipped.
 
-    Returns ({(layer, block): mean KL}, number of problems). build_mixed.py ranks blocks with it.
+    Returns ({(layer, block): mean}, number of problems). build_mixed.py ranks blocks with it.
     """
     # per_variant[variant][problem_id] = [sum of KL over its boundaries, number of boundaries],
     # pooled over the problem's traces (seeds).
@@ -221,27 +245,34 @@ def variant_means(path):
     for line in open(path):
         r = json.loads(line)
         pooled = per_variant[(r["layer"], r["block"])][r["problem_id"]]
-        pooled[0] += r["kl_mean"] * r["n_positions"]
-        pooled[1] += r["n_positions"]
+        if before_final and r.get("final_from") is not None:
+            kept = r[field][: r["final_from"]]
+            pooled[0] += sum(kept)
+            pooled[1] += len(kept)
+        else:
+            pooled[0] += r[f"{field}_mean"] * r["n_positions"]
+            pooled[1] += r["n_positions"]
+    per_variant = {v: {p: sn for p, sn in problems.items() if sn[1]} for v, problems in per_variant.items()}
     n_problems = {len(problems) for problems in per_variant.values()}
     assert len(n_problems) == 1, "variants cover different problems: is the scan file complete?"
     means = {v: sum(s / n for s, n in problems.values()) / len(problems) for v, problems in per_variant.items()}
     return means, n_problems.pop()
 
 
-def summarize(path, from_base=False, top=5):
+def summarize(path, from_base=False, top=5, field="kl"):
     """Print each variant's mean KL (see variant_means) and the blocks that matter most.
 
     From BF16, the largest single-block KLs are the most damaging blocks. From a base, a block's
     benefit is the drop from the "none" KL (the uniform base) when that block alone is upgraded.
     """
-    means, n_problems = variant_means(path)
+    means, n_problems = variant_means(path, field)
+    name = {"kl": "KL", "gq": "G_Q"}[field]
     none = means[(None, "none")]
     singles = [v for v in means if v[0] is not None]
-    print(f"mean KL over {n_problems} problems: nothing swapped {none:.4f}, "
+    print(f"mean {name} over {n_problems} problems: nothing swapped {none:.4f}, "
           f"every block swapped {means[(None, 'all')]:.4f}")
     if from_base:
-        print("largest drops in KL when one block alone is upgraded:")
+        print(f"largest drops in {name} when one block alone is upgraded:")
         for layer, block in sorted(singles, key=means.get)[:top]:  # smallest KL = largest drop
             print(f"  layer {layer:2d} {block:4s} {none - means[(layer, block)]:.4f}")
     else:
@@ -258,7 +289,7 @@ def write_meta(path, args, n_traces, skipped):
     meta = {"base": os.path.abspath(args.base) if args.base else None,  # None: starts from BF16
             "quant": os.path.abspath(args.quant), "boundaries": os.path.abspath(args.boundaries),
             "boundaries_sha256": hashlib.sha256(open(args.boundaries, "rb").read()).hexdigest(),
-            "traces": n_traces, "skipped_without_positions": skipped, "git_commit": commit,
+            "traces": n_traces, "skipped_without_positions": skipped, "gq": args.gq, "git_commit": commit,
             "started": time.strftime("%Y-%m-%dT%H:%M:%S")}
     with open(path, "w") as f:
         json.dump(meta, f, indent=2)
@@ -397,6 +428,39 @@ def test_scan(model, quant, ids, positions, n_layers, expect, base=None):
           f"({', '.join(found)})")
 
 
+def test_gq_scan(model, quant, ids, positions, n_layers, paths, base=None):
+    """--gq: the scan writes G_Q for every variant; "none" from BF16 is exactly 0; "all" equals G_Q
+    computed directly; the KLs stay close to a scan without --gq (only kernels differ)."""
+    tag = "from the base" if base is not None else "from BF16"
+    trace = [{"problem_id": "sample", "seed": 0, "input_ids": ids, "positions": positions}]
+    rows = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, p in (("plain", None), ("gq", paths)):
+            path = os.path.join(tmp, f"{name}.jsonl")
+            with open(path, "w") as out:
+                scan(model, quant, trace, n_layers, out, base, p)
+            rows[name] = {(r["layer"], r["block"]): r for r in map(json.loads, open(path))}
+        summarize(path, from_base=base is not None, field="gq")
+    gq = rows["gq"]
+    assert set(gq) == set(variants(n_layers)) and all(len(r["gq"]) == len(positions) for r in gq.values()), \
+        "the --gq scan must write every variant once, with one G_Q per position"
+    if base is None:
+        assert gq[(None, "none")]["gq_mean"] == 0, "G_Q of BF16 against itself must be exactly 0"
+    short = ids[: positions[-1] + 1]  # what the scan feeds the model
+    _, ref_h, _ = scorer.forward(model, short, positions, paths)
+    with variant(model, quant, None, "all", n_layers):
+        _, all_h, _ = scorer.forward(model, short, positions, paths)
+    direct = (ref_h - all_h).mean().item()
+    assert math.isclose(gq[(None, "all")]["gq_mean"], direct, rel_tol=1e-6, abs_tol=1e-9), \
+        (gq[(None, "all")]["gq_mean"], direct)
+    k_plain, k_gq = rows["plain"][(None, "all")]["kl_mean"], gq[(None, "all")]["kl_mean"]
+    assert math.isclose(k_plain, k_gq, rel_tol=0.05), f"KL of 'all' moves too much with --gq: {k_plain} vs {k_gq}"
+    worst = max(abs(rows["plain"][v]["kl_mean"] - gq[v]["kl_mean"]) for v in gq)
+    print(f"PASS ({tag}): --gq scan writes G_Q for all {len(gq)} variants; 'all' G_Q {direct:.4f} matches "
+          f"the direct computation; KL with/without --gq: 'all' {k_gq:.4f} vs {k_plain:.4f}, "
+          f"largest difference over variants {worst:.1e}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--quant", required=True, help="fake-quant (BF16) checkpoint directory")
@@ -404,6 +468,7 @@ def main():
     ap.add_argument("--self-test", action="store_true", help="check swapping, KL and the scan")
     ap.add_argument("--boundaries", help="boundaries JSONL (format in the header)")
     ap.add_argument("--out", help="scan output JSONL; an existing file is never overwritten")
+    ap.add_argument("--gq", action="store_true", help="also write the stopping score G_Q (scorer.py)")
     args = ap.parse_args()
     # Check the arguments before the slow model load.
     if args.base and os.path.realpath(args.base) == os.path.realpath(args.quant):
@@ -420,6 +485,8 @@ def main():
     n_layers = model.config.num_hidden_layers
     quant = load_quant_weights(args.quant, n_layers)
     base = load_quant_weights(args.base, n_layers) if args.base else None
+    # The marker-list check runs here, before any scanning.
+    paths = scorer.marker_paths(AutoTokenizer.from_pretrained(cfg["model_id"])) if args.gq else None
 
     if args.self_test:
         test_weights(model, quant, n_layers)
@@ -434,6 +501,10 @@ def main():
             test_weights(model, base, n_layers)
             expect = test_base(model, base, quant, args.base, ids, positions, n_layers)
             test_scan(model, quant, ids, positions, n_layers, expect, base)
+        if paths is not None:
+            test_gq_scan(model, quant, ids, positions, n_layers, paths)
+            if base is not None:
+                test_gq_scan(model, quant, ids, positions, n_layers, paths, base)
         return
 
     start = f", starting from {args.base}" if base is not None else ", starting from BF16"
@@ -441,8 +512,10 @@ def main():
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     write_meta(os.path.splitext(args.out)[0] + ".meta.json", args, len(rows), skipped)
     with open(args.out, "w") as out:
-        scan(model, quant, rows, n_layers, out, base)
+        scan(model, quant, rows, n_layers, out, base, paths)
     summarize(args.out, from_base=base is not None)
+    if paths is not None:
+        summarize(args.out, from_base=base is not None, field="gq")
 
 
 if __name__ == "__main__":

@@ -276,6 +276,16 @@ def stage_report(args):
         ok = all(rho is not None and rho >= RHO_MIN for _, rho in verdicts)
         print(f"{'PASS' if ok else 'FAIL'}: rho >= {RHO_MIN} for both models (report Section 4.2) "
               f"-> {'rank by G_Q' if ok else 'fall back to mean continuation length'}")
+        # The behaviour itself, paired by boundary: how much less often the quantized model closes
+        # from the same BF16 prefixes (before **Final Answer**; mean within problem, then over problems).
+        q = verdicts[1][0]
+        rows = {name: {key_of(s): s for s in map(json.loads, open(os.path.join(args.out_dir, f"samples_{name}.jsonl")))}
+                for name in ("bf16", q)}
+        keys = [k for k in scores if not scores[k]["after_final"]]
+        est, ci, n_prob = problem_mean_ci([(k[0], rows["bf16"][k]["closures"] / rows["bf16"][k]["n"]
+                                            - rows[q][k]["closures"] / rows[q][k]["n"]) for k in keys])
+        print(f"closure gap BF16 - {q} (before **Final Answer**, paired): {100 * est:+.1f} pp "
+              f"[{100 * ci[0]:+.1f}, {100 * ci[1]:+.1f}] ({len(keys)} boundaries, {n_prob} problems)")
 
 
 # ----------------------------------------------------------------------------- h_r (SOP)

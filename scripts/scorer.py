@@ -30,9 +30,10 @@ and the " **" spelling) are appended after the trace. Their position ids continu
 boundary, and the attention mask lets them see only the trace up to their boundary and the
 earlier tokens of their own branch. The trace's own tokens never see the branches, so one pass
 gives every factor at every boundary, and the logits at the boundaries (KL reads them too) are
-unaffected by the branches. They do differ from a plain pass in the last bf16 digits, because a
-custom mask runs a different SDPA kernel; ref and variants of the scan share this pass, so G_Q
-and KL are still exactly 0 with nothing swapped. --self-test checks that the branches do not
+unaffected by the branches. They do differ from a plain pass over the trace alone in the last
+bf16 digits, because the sequence is longer and the matrix kernels round differently for another
+shape; ref and variants of the scan share this pass and its shapes, so G_Q and KL are still
+exactly 0 with nothing swapped. --self-test checks that the branches do not
 leak (bit-exact) and compares every marker with one plain pass per boundary.
 
 BF16 traces always write "**Final Answer**", one line with the boxed answer, then </think> (1,462 of
@@ -167,8 +168,8 @@ def forward(model, input_ids, positions, paths, chunk=512):
 
     Returns (logp, log_h, marker_logp):
       logp         [P, vocab] float32 next-token log-probs at the boundaries, the same quantity as
-                   module_swap.next_token_logprobs (KL uses it; the custom mask runs a different
-                   SDPA kernel, so values differ from a plain pass in the last bf16 digits);
+                   module_swap.next_token_logprobs (KL uses it; the longer sequence rounds
+                   differently in bf16, so values differ from a plain pass in the last digits);
       log_h        [P] log h_M(b);
       marker_logp  {marker: [P] log-probability of the marker at each boundary}.
     """
@@ -247,9 +248,8 @@ def sample_trace(tok, cfg, thinking=SAMPLE_THINKING):
 
 def reference(model, input_ids, positions, paths):
     """The definition, computed the slow way: for each boundary and marker path, one forward pass
-    over prefix + forced tokens, no branches. It uses the same causal-mask SDPA kernel as the tree
-    pass (tree_logits with no branches), so the comparison tests the tree, not kernel rounding.
-    Returns {marker: [P]}."""
+    over prefix + forced tokens, no branches (tree_logits with no branches: the same code path as
+    the tree pass, only without the branches). Returns {marker: [P]}."""
     out = {m: [] for m in paths}
     for p in positions:
         prefix = list(input_ids[:p + 1])
@@ -282,8 +282,9 @@ def self_test(model, tok, cfg, quant_dir=None):
 
     # 2. The branches do not leak into the trace. Exact test: change every branch token and the
     #    logits at the boundaries must stay bit-for-bit the same (same shapes, same kernels; masked
-    #    keys contribute exactly zero). Compared with a plain pass the values differ a little,
-    #    because the custom mask runs a different SDPA kernel; that is reported, not asserted.
+    #    keys contribute exactly zero). Compared with a plain pass over the trace alone the values
+    #    differ a little, because a longer sequence rounds differently in bf16 (step 3); that is
+    #    reported, not asserted.
     branches = branches_of(paths)
     n = len(positions)
     real = tree_logits(model, ids, positions, branches)
@@ -293,8 +294,9 @@ def self_test(model, tok, cfg, quant_dir=None):
     plain = next_token_logprobs(model, ids, positions)
     k = kl(plain, logp)
     print(f"PASS: branches do not leak (boundary logits bit-identical when the branch tokens change). "
-          f"Tree vs plain pass (different SDPA kernel, bf16): max KL {k.max():.2e}, mean {k.mean():.2e}")
-    assert k.max() < 1e-2, "tree and plain passes disagree by more than kernel rounding"
+          f"Tree vs plain pass (another sequence length, bf16 rounding): max KL {k.max():.2e}, "
+          f"mean {k.mean():.2e}")
+    assert k.max() < 1e-2, "tree and plain passes disagree by more than bf16 rounding"
 
     # 3. Every marker matches the slow definition. A sequence of another length rounds differently
     #    in bf16 (the matrix kernels depend on the shape; on this model the log-probs move by up to

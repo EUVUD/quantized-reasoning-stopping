@@ -1,20 +1,45 @@
 # Scripts
 
-Each script has one owner. All of them read their settings from `configs/`.
+Run them from the repository root in the pinned environment (`bash scripts/setup_env.sh`).
+Settings come from `configs/`. Each script's docstring gives its usage and every choice that
+is not in the configs. "Owner" is the person who answers for the script.
 
-| Script | Owner | Input | Output | Needed by |
-| --- | --- | --- | --- | --- |
-| `generate.py` | Percy | model path, seed | `outputs/{model_name}_seed{seed}.jsonl` | Everyone, from Tue Nov 17 |
-| `make_calibration.py` | Percy | BF16 model, NuminaMath-1.5 | `data/calib_gptq.jsonl` | Tony, Mon Nov 16 |
-| `quantize_gptq.py` | Percy (4-bit), Tony (3-bit) | BF16 model, calibration file, bits | `checkpoints/gptq-w{bits}/` | Mon–Tue |
-| `quantize_awq.py` | David | BF16 model, Pile sample | `checkpoints/awq-w3/` | Mon |
-| `check_quantized.py` | Each model owner | checkpoint | pass/fail on the two checks in `configs/quantization.yaml` | after each build |
-| `grade.py` | Tony | output JSONL files | per-output grades and `results/{model_name}_summary.json` (accuracy, mean length, truncation rate, bootstrap 95% CIs); with `--problems`, under `results/{set}/` (see below) | Everyone, Thu Nov 19 |
-| `make_problem_sets.py` | Tony | PRM800K MATH train file (pinned commit), MATH-500, `data/calib_gptq.jsonl` | `data/problem_sets/{d_sel,heldout}.jsonl` (100 and 200 problems, MATH-500's fields) and `meta.json` | Percy (BF16 traces), Fri Nov 27 |
-| `make_table1.py` | David | `results/*_summary.json` | `results/table1.csv` and the LaTeX table | Thu Nov 19 |
+## Build and check models
 
-The code is ours to write: the course grades human understanding of the core
-pieces, so whoever writes a script should be able to explain every line of it.
+| Script | What it does | Reads → writes | Owner |
+| --- | --- | --- | --- |
+| `setup_env.sh` | Creates `.venv` from `requirements.txt` | → `.venv/` | David |
+| `quantize_gptq.py` | Builds GPTQ 3-bit and 4-bit | BF16 model, calibration file → `checkpoints/gptq-w{3,4}/` | Percy (4-bit), Tony (3-bit) |
+| `quantize_awq.py` | Builds AWQ 3-bit | BF16 model, Pile sample → `checkpoints/awq-w3/` | David |
+| `check_quantized.py` | Checks coverage, bit width and that vLLM answers 5 problems; `--fake-quant` writes a dequantized copy | checkpoint → PASS/FAIL, `{checkpoint}-fake/` | David (run by each model's owner) |
+
+## Generate and grade on MATH-500
+
+| Script | What it does | Reads → writes | Owner |
+| --- | --- | --- | --- |
+| `generate.py` | Samples responses, resumable | model, seed → `outputs/{model_name}_seed{seed}.jsonl` | Percy |
+| `grade.py` | Accuracy, length and cap rate with bootstrap 95% intervals | output files → `results/{model_name}_grades.jsonl`, `_summary.json` | Tony |
+
+## Module scan and stopping scores
+
+| Script | What it does | Reads → writes | Owner |
+| --- | --- | --- | --- |
+| `make_problem_sets.py` | Draws D_sel (100) and held-out (200) from MATH train | MATH train, calibration file → `data/problem_sets/` | Tony |
+| `generate_traces.py` | BF16 reasoning traces with token ids | problem set → trace files | Percy |
+| `make_boundaries.py` | Finds the answer sentence and the sentence ends after it | traces → boundaries file | David |
+| `module_swap.py` | Swaps one block at a time and measures KL to BF16 (`--gq` adds the stopping score) | fake-quant checkpoint, boundaries → scan file | David |
+| `scorer.py` | Planned stopping score h_M and gap G_Q | used by `module_swap.py --gq` and `proxy_validation.py` | Tony |
+| `proxy_validation.py` | Tests h_M against how often sampled continuations stop (it failed) and the revised score h_r | boundaries, models → scores, samples, report | Tony |
+
+## Mixed-precision models
+
+| Script | What it does | Reads → writes | Owner |
+| --- | --- | --- | --- |
+| `bit_budget.py` | Counts bits and picks the longest prefix of a ranking that fits the budget | block ranking → blocks to upgrade | David |
+| `build_mixed.py` | 3-bit everywhere, 4-bit in the chosen blocks | 3-bit and 4-bit checkpoints, ranking → `checkpoints/mixed-*/` with `allocation.json` | David |
+
+The code is ours to answer for: the course grades human understanding of the core pieces, so
+the owner of a script should be able to explain every line of it.
 
 ## Problem sets: D_sel and held-out
 
@@ -36,8 +61,9 @@ files byte for byte and refuses to overwrite a file that differs.
 `train/algebra/1030.json`). Code written for MATH-500 rows reads them
 unchanged; `unique_id` is the `problem_id` everywhere else.
 
-**Generating on a problem set** (for whoever adds `--problems` to
-`generate.py`). `grade.py --problems` checks all of this:
+**Generating on a problem set.** No script here writes this layout yet
+(`generate_traces.py` grades its own traces, in its own format). Output that
+`grade.py --problems` should read must follow all of this:
 
 1. Write to `{output dir}/{set}/{model_name}_seed{seed}.jsonl`, where `{set}` is
    the problem file's name without `.jsonl`: `outputs/d_sel/bf16_seed0.jsonl`,

@@ -1,0 +1,53 @@
+{
+  "model_name": "mixed-kldown-3.25",
+  "n_problems": 500,
+  "seeds": [
+    0,
+    1,
+    2
+  ],
+  "n_outputs": 1500,
+  "accuracy": {
+    "mean": 0.8126666666666666,
+    "ci95": [
+      0.784,
+      0.8406666666666667
+    ]
+  },
+  "accuracy_per_seed": {
+    "0": 0.81,
+    "1": 0.808,
+    "2": 0.82
+  },
+  "accuracy_truncated_graded_by_last_box": {
+    "mean": 0.8153333333333332,
+    "ci95": [
+      0.7873333333333332,
+      0.8426833333333332
+    ]
+  },
+  "mean_length_tokens": {
+    "mean": 6344.780666666666,
+    "ci95": [
+      5794.654066666668,
+      6928.953116666667
+    ]
+  },
+  "truncation_rate": {
+    "mean": 0.049999999999999996,
+    "ci95": [
+      0.03733333333333333,
+      0.06333333333333332
+    ]
+  },
+  "truncated_outputs": 75,
+  "truncated_with_complete_box": 17,
+  "no_complete_box": 58,
+  "bootstrap": {
+    "resamples": 10000,
+    "numpy_seed": 0,
+    "interval": "percentile 2.5 to 97.5",
+    "unit": "problem, its seeds averaged"
+  },
+  "math_verify_version": "0.9.0"
+}

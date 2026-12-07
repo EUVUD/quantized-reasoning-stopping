@@ -1,0 +1,53 @@
+{
+  "model_name": "mixed-stop-3.25",
+  "n_problems": 500,
+  "seeds": [
+    0,
+    1,
+    2
+  ],
+  "n_outputs": 1500,
+  "accuracy": {
+    "mean": 0.804,
+    "ci95": [
+      0.7746666666666666,
+      0.8326666666666667
+    ]
+  },
+  "accuracy_per_seed": {
+    "0": 0.792,
+    "1": 0.81,
+    "2": 0.81
+  },
+  "accuracy_truncated_graded_by_last_box": {
+    "mean": 0.804,
+    "ci95": [
+      0.7746666666666666,
+      0.8326666666666667
+    ]
+  },
+  "mean_length_tokens": {
+    "mean": 5914.709333333334,
+    "ci95": [
+      5377.910599999999,
+      6477.455816666667
+    ]
+  },
+  "truncation_rate": {
+    "mean": 0.04266666666666666,
+    "ci95": [
+      0.030666666666666665,
+      0.056
+    ]
+  },
+  "truncated_outputs": 64,
+  "truncated_with_complete_box": 7,
+  "no_complete_box": 57,
+  "bootstrap": {
+    "resamples": 10000,
+    "numpy_seed": 0,
+    "interval": "percentile 2.5 to 97.5",
+    "unit": "problem, its seeds averaged"
+  },
+  "math_verify_version": "0.9.0"
+}

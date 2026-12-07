@@ -9,8 +9,9 @@ module_swap.py, so the model built here holds the same weights the upgrade scan 
   3. Start from the W3 checkpoint, put W4's tensors into the upgraded blocks, and save a plain
      BF16 (fake-quant) checkpoint that vLLM and generate.py load like any other model.
 
-Status: KL-guided only. The stopping-guided model uses the same steps with the drop in G_Q in
-place of KL, once the scan writes G_Q. Last-layer-first and random rankings wait for the team to
+Status: KL-guided from --scan. A ranking from another measure (the stopping-guided model) is read
+with --benefit instead: a JSON file with one benefit per block (see read_benefit), everything
+else below unchanged. Last-layer-first and random rankings wait for the team to
 agree on their order (attention or MLP first within a layer; which random seeds).
 
 Usage (warm the page cache first, e.g. cat W3_DIR/model.safetensors > /dev/null: cold reads are slow):
@@ -84,6 +85,17 @@ def block_benefits(scan_path, low_dir, high_dir):
     return {v: none - kl for v, kl in means.items() if v[0] is not None}, n_problems
 
 
+def read_benefit(path):
+    """{(layer, block): benefit} from a JSON file {"metric", "n_problems", "benefit": {"12,mlp": value, ...}}.
+
+    The benefit is whatever the file's author measured per block, larger = more worth upgrading
+    (e.g. dR, the shift of hesitation against conclusion words when the block alone is W3).
+    """
+    f = json.load(open(path))
+    benefit = {(int(k.split(",")[0]), k.split(",")[1]): v for k, v in f["benefit"].items()}
+    return benefit, f["n_problems"], f["metric"]
+
+
 def check_saved(path, low, high, upgraded, sizes, group_size):
     """Read the saved model back and check where every tensor came from (see the docstring)."""
     saved = read_tensors(path)
@@ -108,7 +120,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--low", required=True, help="uniform GPTQ-W3 fake-quant checkpoint (the scan's --base)")
     ap.add_argument("--high", required=True, help="GPTQ-W4 fake-quant checkpoint (the scan's --quant)")
-    ap.add_argument("--scan", required=True, help="output of module_swap.py --base")
+    ap.add_argument("--scan", help="output of module_swap.py --base (KL ranking)")
+    ap.add_argument("--benefit", help="JSON with a benefit per block (any other ranking), instead of --scan")
     ap.add_argument("--budget", type=float, required=True, choices=BUDGETS, help="average bits per weight")
     ap.add_argument("--out", required=True, help="new directory for the mixed checkpoint")
     args = ap.parse_args()
@@ -117,7 +130,13 @@ def main():
 
     # Steps 1 and 2: rank the blocks and pick the ones to upgrade.
     sizes = block_sizes(args.low)
-    benefit, n_problems = block_benefits(args.scan, args.low, args.high)
+    assert (args.scan is None) != (args.benefit is None), "give exactly one of --scan and --benefit"
+    if args.scan:
+        benefit, n_problems = block_benefits(args.scan, args.low, args.high)
+        metric, ranking_file = "kl", args.scan
+    else:
+        benefit, n_problems, metric = read_benefit(args.benefit)
+        ranking_file = args.benefit
     assert set(benefit) == set(sizes), "the scan does not cover every block"
     ranking = rank_per_weight(benefit, sizes)
     upgraded, bits = allocate(ranking, sizes, args.budget)
@@ -126,7 +145,7 @@ def main():
           f"({n_attn} attention, {len(upgraded) - n_attn} MLP), {bits:.4f} bits")
     hurt = [b for b in upgraded if benefit[b] <= 0]
     if hurt:  # the budget is spent anyway, so all compared models hold the same number of 4-bit weights
-        print(f"note: {len(hurt)} upgraded blocks did not lower KL in the scan, e.g. {hurt[0]}")
+        print(f"note: {len(hurt)} upgraded blocks had no benefit ({metric}) in the ranking file, e.g. {hurt[0]}")
 
     # Step 3: W3 everywhere, W4 in the upgraded blocks.
     for f in COPY:  # these files go into the output from W3, so W4's must be the same
@@ -156,14 +175,14 @@ def main():
     commit = subprocess.run(["git", "-C", REPO, "describe", "--always", "--dirty"],
                             capture_output=True, text=True).stdout.strip()
     allocation = {
-        "budget": args.budget, "achieved_bits": bits, "ranking_metric": "kl",
+        "budget": args.budget, "achieved_bits": bits, "ranking_metric": metric,
         "upgraded": [list(b) for b in upgraded],  # in ranking order
         "n_upgraded": {"attn": n_attn, "mlp": len(upgraded) - n_attn},
         "ranking": [{"layer": l, "block": b, "benefit": benefit[(l, b)], "weights": sizes[(l, b)],
                      "benefit_per_weight": benefit[(l, b)] / sizes[(l, b)]} for l, b in ranking],
         "max_values_per_group": {str(k): v for k, v in sorted(worst.items())},
         "low": os.path.abspath(args.low), "high": os.path.abspath(args.high),
-        "scan": os.path.abspath(args.scan), "scan_sha256": sha256(args.scan), "scan_problems": n_problems,
+        "scan": os.path.abspath(ranking_file), "scan_sha256": sha256(ranking_file), "scan_problems": n_problems,
         "model_sha256": sha256(model_path), "git_commit": commit,
         "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
     }

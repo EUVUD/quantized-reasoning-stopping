@@ -24,3 +24,10 @@ CLAUDE.md
 # Test runs of grade.py (--smoke, or only some seeds)
 results/smoke/
 results/test/
+
+# Local working notes, not shared
+docs/plan_post_midway.md
+
+# Downloads from the shared folder (and the Windows markers WSL adds to them)
+*.zip
+*:Zone.Identifier

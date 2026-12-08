@@ -11,7 +11,10 @@ Rules (proposed by David to the team on 2026-11-27, not yet agreed):
     whitespace, and at every line break, never inside $...$, $$...$$, \\(...\\) or \\[...\\].
  3. Answer sentence: the first sentence that
     (a) contains the gold answer according to math-verify, ignoring math copied unchanged from
-        the problem, and
+        the problem, and (--rule final, the default since the Nov 30 audit) the gold is the
+        sentence's final stated value: the right-hand side after its last "=", "is", "equals",
+        ... carries no more operators than the gold itself, so "(2/5) * 25" or "1 - 1" no longer
+        count, and Unicode or plain-text math is converted to LaTeX first; and
     (b) is confirmed by a forced answer: cut the trace after the sentence, append FORCE and let
         the BF16 model fill in the box greedily; the box must hold the gold answer.
     On the first usable trace of each of 94 D_sel problems, (a) alone picks a different
@@ -64,6 +67,66 @@ MATH_RE = re.compile(r"\$\$(.+?)\$\$|\$(.+?)\$|\\\((.+?)\\\)|\\\[(.+?)\\\]", re.
 # Byte-level BPE writes each byte of the text as one printable character inside a token.
 BYTE_OF = {ch: b for b, ch in bytes_to_unicode().items()}
 
+# --- Nov 30 audit fix (rule 3a, --rule final) ------------------------------------------------
+# The 50-trace audit found 24/50 agreement: math-verify evaluates expressions, so unevaluated
+# work ("(2/3) * 6", "1 - 1") matched the gold too early, and Unicode / plain-text answers
+# ("x⁴ - 16", "[ -1, 3, 2 ]") matched too late.
+UNICODE = {"²": "^2", "³": "^3", "⁴": "^4", "⁵": "^5", "⁶": "^6", "⁷": "^7", "⁸": "^8", "⁹": "^9",
+           "⁰": "^0", "¹": "^1", "−": "-", "–": "-", "×": " \\times ", "÷": " \\div ", "·": " \\cdot ",
+           "√": "\\sqrt", "π": "\\pi", "≡": " \\equiv ", "≤": " \\le ", "≥": " \\ge "}
+DELIMS = re.compile(r"\$\$|\$|\\\(|\\\)|\\\[|\\\]|\*\*")
+# The last of these marks where a sentence states its value; everything after it is the value.
+STATES = re.compile(r"=|\\equiv|\bis\b|\bare\b|\bbe\b|\bequals\b|\bgives\b|\bget\b|\bbecomes\b|:|"
+                    r"\b(?:simplifies|reduces|comes|works out|equal|equivalent)\s+to\b")
+OPS = re.compile(r"\\times|\\cdot|\\div|\\frac|\\sqrt|[*+/^]|(?<=[\w)}\]])\s*-\s*(?=[\w(\\{])")
+NUMBER = re.compile(r"-?\s*\d[\d,]*(?:\.\d+)?(?:\s*/\s*\d+)?")
+
+
+def to_latex(text):
+    """Unicode math and plain-text vectors as LaTeX, without math delimiters or bold marks."""
+    for k, v in UNICODE.items():
+        text = text.replace(k, v)
+    text = text.replace("\\dfrac", "\\frac").replace("\\tfrac", "\\frac")
+    text = DELIMS.sub(" ", text)
+    return re.sub(r"\[\s*(-?[^\[\],]+(?:\s*,\s*-?[^\[\],]+)+)\s*\]",  # [a, b, c] -> pmatrix
+                  lambda m: "\\begin{pmatrix}" + "\\\\".join(x.strip() for x in m.group(1).split(","))
+                  + "\\end{pmatrix}", text)
+
+
+def n_ops(text):
+    return len(OPS.findall(text))
+
+
+def final_value(sentence, gold_text):
+    """The value the sentence ends on: the text after its last '=', 'is', ..., trimmed.
+
+    For a plain-number gold, only the first number there (so "0 coins left over" -> "0");
+    otherwise up to the end, without trailing words. None when the sentence states no value or
+    the value is still unevaluated work (more operators than the gold)."""
+    text = to_latex(sentence).strip().rstrip(".,;:?")
+    text = re.sub(r"(?<![\d)}])!+$", "", text).rstrip(".,;:?")   # "Yes!" ends; "2006!" is a factorial
+    for cut in reversed(list(STATES.finditer(text))):     # the last place that states a value wins
+        value = _value_after(text[cut.end():].strip(), gold_text)
+        if value is not None:
+            return value
+    return None
+
+
+def _value_after(rhs, gold_text):
+    """The value at the start of rhs, or None if there is none or it is still unevaluated work."""
+    if NUMBER.fullmatch(gold_text.strip()):
+        m = NUMBER.match(rhs)
+        rest = rhs[m.end():] if m else ""
+        if (not m or re.match(r"[\w(\\{^_!]", rest)              # "5x^2", "2006!": part of a term
+                or re.match(r"\\|[-+*/^]", rest.lstrip())):     # "1 - 1", "-2 \sin x": still work
+            return None
+        value = m.group(0).replace(",", "").replace(" ", "")
+    else:
+        value = re.sub(r"(\s+[A-Za-z]{3,}\b.*)$", "", rhs).strip().rstrip(".,;:")  # drop trailing words
+    if not value or n_ops(value) > n_ops(to_latex(gold_text)):
+        return None
+    return value
+
 
 def sentences(text):
     """(start, end) of each non-empty sentence; `end` includes the whitespace after it."""
@@ -105,10 +168,16 @@ def problem_math(problem):
     return {squash(m) for m in MATH_RE.finditer(problem)}
 
 
-def mentions_gold(sentence, gold, copied):
-    """Rule 3a: math-verify finds the gold answer in the sentence, ignoring math copied from the problem."""
+def mentions_gold(sentence, gold, copied, gold_text, rule="final"):
+    """Rule 3a: math-verify finds the gold answer in the sentence, ignoring math copied from the problem.
+
+    rule "v1" is the Nov 27 rule (any match anywhere in the sentence); rule "final" also requires
+    the gold to be the sentence's final stated value (see final_value)."""
     kept = MATH_RE.sub(lambda m: "" if squash(m) in copied else m.group(0), sentence)
-    return bool(verify(gold, parse(kept)))
+    if rule == "v1":
+        return bool(verify(gold, parse(kept)))
+    value = final_value(kept, gold_text)
+    return value is not None and bool(verify(gold, parse("$" + value + "$")))
 
 
 @torch.no_grad()
@@ -122,7 +191,7 @@ def forced_answer(model, tok, prefix_ids, mid_line):
     return last_boxed("\\boxed{" + tok.decode(out[0, ids.shape[1]:], skip_special_tokens=True))
 
 
-def find_boundaries(model, tok, row, gold, copied):
+def find_boundaries(model, tok, row, gold, copied, gold_text, rule="final"):
     """Return the output row for one trace, or None if no sentence is confirmed; also the probe count."""
     think = row["output_token_ids"][: row["output_token_ids"].index(tok.convert_tokens_to_ids(THINK_END))]
     pieces = tok.convert_ids_to_tokens(think)
@@ -139,7 +208,7 @@ def find_boundaries(model, tok, row, gold, copied):
     last_tok = [bisect.bisect_right(byte_ends, len(text[:end].encode())) - 1 for _, end in spans]
     n_probes = 0
     for k, (start, end) in enumerate(spans):
-        if not mentions_gold(text[start:end], gold, copied):
+        if not mentions_gold(text[start:end], gold, copied, gold_text, rule):
             continue
         n_probes += 1
         cut = last_tok[k] + 1
@@ -185,7 +254,8 @@ def build(args, cfg):
                     continue
                 counts["usable"] += 1
                 p = problems[row["problem_id"]]
-                result, n_probes = find_boundaries(model, tok, row, as_boxed(p["answer"]), problem_math(p["problem"]))
+                result, n_probes = find_boundaries(model, tok, row, as_boxed(p["answer"]), problem_math(p["problem"]),
+                                                   p["answer"], args.rule)
                 if result is None:
                     counts["not_confirmed" if n_probes else "no_sentence_with_gold"] += 1
                     continue
@@ -198,7 +268,7 @@ def build(args, cfg):
     counts["problems_covered"] = len(covered)
     commit = subprocess.run(["git", "-C", REPO, "rev-parse", "--short", "HEAD"],
                             capture_output=True, text=True).stdout.strip()
-    meta = {"split": args.split, "model_id": cfg["model_id"], "force": FORCE,
+    meta = {"split": args.split, "rule": args.rule, "model_id": cfg["model_id"], "force": FORCE,
             "max_answer_tokens": MAX_ANSWER_TOKENS, "problems_sha256": sha256(problems_path),
             "traces": {os.path.basename(f): sha256(f) for f in files}, "counts": counts,
             "git_commit": commit, "finished": time.strftime("%Y-%m-%dT%H:%M:%S")}
@@ -215,12 +285,25 @@ def self_test(cfg):
     text = "It costs $5.\nThen 7. Done"                      # an unpaired $ must not swallow the rest
     assert [text[s:e] for s, e in sentences(text)] == ["It costs $5.\n", "Then 7. ", "Done"]
     gold8, copied = as_boxed("8"), problem_math("Evaluate $2 + 6$.")
-    assert not mentions_gold("I need to evaluate \\(2+6\\).", gold8, copied)  # copied from the problem
-    assert mentions_gold("Adding gives \\(8\\).", gold8, copied)
+    assert not mentions_gold("I need to evaluate \\(2+6\\).", gold8, copied, "8")  # copied from the problem
+    assert mentions_gold("Adding gives \\(8\\).", gold8, copied, "8")
     # A real D_sel case (precalculus/517, gold 0): the problem ends its math with a period.
     copied = problem_math("Let $a,$ $b,$ $c$ be the roots of $x^3 + px + q = 0.$  Compute ...")
-    assert not mentions_gold("where \\(a\\) is a root of \\(x^3 + px + q = 0\\).", as_boxed("0"), copied)
-    print("PASS: sentence splitting and the copied-math rule")
+    assert not mentions_gold("where \\(a\\) is a root of \\(x^3 + px + q = 0\\).", as_boxed("0"), copied, "0")
+    assert mentions_gold("Adding gives \\(8\\).", gold8, copied, "8", rule="v1")
+    assert final_value("Let me write that down: (2/5) * 25.", "10") is None          # unevaluated work
+    assert final_value("So, 5 times 2 is 10.", "10") == "10"
+    assert final_value("3x + 1 - 1 = 1 - 1", "0") is None
+    assert final_value("So, adding 4 to both sides:", "4") is None
+    assert final_value("Let me compute that: x⁴ - 16.", "x^4-16") == "x^4 - 16"
+    assert final_value("So, **b** is [ -1, 3, 2 ]", "\\begin{pmatrix} -1 \\\\ 3 \\\\ 2 \\end{pmatrix}").startswith("\\begin{pmatrix}")
+    assert final_value("Then solving for a, a = 16 * (6/5) = 96/5.", "\\frac{96}{5}") == "96/5"
+    assert final_value("Therefore, when 28 coins are equally divided among seven people, there are 0 coins left over.", "0") == "0"
+    assert final_value("Similarly, looking at the denominator: 2006!", "2006") is None
+    assert final_value("(1/2)*(2x)*(5x) = (1/2)*(10x^2) = 5x^2", "5") is None
+    assert final_value("That would be -4.", "-4") == "-4"
+    assert final_value("Wait, 51 * 52 is 2652, so yeah, 51/2652 simplifies to 1/52.", "\\dfrac{1}{52}") == "1/52"
+    print("PASS: sentence splitting, the copied-math rule and the final-value rule")
 
     model, tok = load_model(cfg)
     cases = [  # (problem, gold, thinking text, expected answer sentence)
@@ -238,7 +321,7 @@ def self_test(cfg):
         output = thinking + THINK_END + "\n\nThe answer is $\\boxed{" + gold + "}$."
         row = {"problem_id": problem, "seed": 0, "prompt_token_ids": prompt, "output_text": output,
                "output_token_ids": tok.encode(output, add_special_tokens=False)}
-        result, _ = find_boundaries(model, tok, row, as_boxed(gold), problem_math(problem))
+        result, _ = find_boundaries(model, tok, row, as_boxed(gold), problem_math(problem), gold)
         assert result is not None and result["answer_sentence"] == expected, result
         ids, pos = result["input_ids"], result["positions"]
         # Rule 5: each position is a sentence's last token, so the text up to it ends a sentence...
@@ -254,6 +337,8 @@ def main():
     ap.add_argument("--traces-dir", help="folder with bf16_traces_{split}_seed{seed}.jsonl")
     ap.add_argument("--split", choices=["d_sel", "heldout"])
     ap.add_argument("--out", help="boundaries JSONL; an existing file is never overwritten")
+    ap.add_argument("--rule", choices=["final", "v1"], default="final",
+                    help="answer-sentence rule 3a: final (Nov 30 audit fix, default) or v1 (Nov 27)")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
     cfg = yaml.safe_load(open(os.path.join(REPO, "configs", "generation.yaml")))

@@ -98,31 +98,56 @@ python scripts/generate.py --model-name gptq-w3 --model $C/gptq-w3-fake --seed 0
 python scripts/grade.py
 ```
 
-### 2. Module scan
+### 2. Module scan and rankings
+
+Make the problem sets and the BF16 traces, then find the sentence ends after the answer:
 
 ```bash
 python scripts/make_problem_sets.py
-python scripts/generate_traces.py --problems data/problem_sets/d_sel.jsonl --split d_sel \
-    --seeds 0 1 2 --output-dir $SHARED_DIR/traces
-python scripts/make_boundaries.py --traces-dir $SHARED_DIR/traces --split d_sel \
-    --out $SHARED_DIR/outputs/boundaries/d_sel.jsonl
-python scripts/module_swap.py --quant $C/gptq-w3-fake \
-    --boundaries $SHARED_DIR/outputs/boundaries/d_sel.jsonl \
-    --out $SHARED_DIR/outputs/scan/d_sel_gptq-w3.jsonl
+T=$SHARED_DIR/traces; O=$SHARED_DIR/outputs
+for split in d_sel heldout; do
+  python scripts/generate_traces.py --problems data/problem_sets/$split.jsonl --split $split \
+      --seeds 0 1 2 --output-dir $T
+  python scripts/make_boundaries.py --traces-dir $T --split $split --out $O/boundaries/$split.jsonl
+done
 ```
 
-### 3. Mixed models
+Scan D_sel, write one ranking file per 3.25-bit model, and check the ranking on the
+held-out problems:
 
-`build_mixed.py` takes a ranking as a JSON file with one value per block (`--benefit`; the
-format is described in the script), or the output of an upgrade scan (`--scan`).
+```bash
+python scripts/modscan.py --quant $C/gptq-w3-fake --boundaries $O/boundaries/d_sel.jsonl \
+    --out $O/scan/d_sel.jsonl
+python scripts/make_rankings.py --scan $O/scan/d_sel.jsonl --ckpt $C/gptq-w3-fake \
+    --out-dir $O/rankings
+python scripts/modscan.py --quant $C/gptq-w3-fake --boundaries $O/boundaries/heldout.jsonl \
+    --out $O/scan/heldout.jsonl --one-trace-per-problem
+python scripts/heldout_check.py --dsel $O/scan/d_sel.jsonl --heldout $O/scan/heldout.jsonl
+```
+
+### 3. Mixed models and the comparison
+
+Repeat for each ranking (`stop`, `kldown`, `drk`, `drlog`, `last`, `randdev0`, `randdev1`)
+and for seeds 0, 1, 2:
 
 ```bash
 python scripts/build_mixed.py --low $C/gptq-w3-fake --high $C/gptq-w4-fake \
-    --benefit RANKING.json --budget 3.25 --out $C/mixed-stop-3.25
+    --benefit $O/rankings/stop.json --budget 3.25 --out $C/mixed-stop-3.25
 python scripts/check_quantized.py --ckpt $C/mixed-stop-3.25 --bits 4 --group-size 128
 python scripts/generate.py --model-name mixed-stop-3.25 --model $C/mixed-stop-3.25 --seed 0 --resume
 python scripts/grade.py --models mixed-stop-3.25
 ```
+
+Then compare all models (this also runs on the committed `results/` alone):
+
+```bash
+python scripts/compare_models.py
+```
+
+Traces and answers are sampled, so a fresh run can differ somewhat, including in which
+blocks are chosen. Even from the same traces, rebuilding the D_sel boundaries changed 3 of
+247 of them (the model's check of each answer sentence can come out differently). The
+traces, boundaries and scan files we used are in the team's shared folder.
 
 ## Not in this repository
 
@@ -130,10 +155,7 @@ python scripts/grade.py --models mixed-stop-3.25
   team's shared folder.
 - **The calibration-set script.** `data/calib_gptq.jsonl` is 128 BF16 traces on
   NuminaMath-1.5 problems, 2,048 tokens each, shared through the team's Drive folder.
-- **The code behind the final rankings.** The dR scan, the ranking files, the relabelled
-  D_sel boundaries and the paired comparisons were made with working scripts kept in the
-  shared folder. The commands in steps 2 and 3 therefore do not reproduce the exact
-  block choices above.
+- **Exploratory scripts** for stopping scores we tried and dropped.
 
 ## Layout
 

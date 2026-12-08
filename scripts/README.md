@@ -26,8 +26,10 @@ is not in the configs. "Owner" is the person who answers for the script.
 | --- | --- | --- | --- |
 | `make_problem_sets.py` | Draws D_sel (100) and held-out (200) from MATH train | MATH train, calibration file → `data/problem_sets/` | Tony |
 | `generate_traces.py` | BF16 reasoning traces with token ids | problem set → trace files | Percy |
-| `make_boundaries.py` | Finds the answer sentence and the sentence ends after it | traces → boundaries file | David |
-| `module_swap.py` | Swaps one block at a time and measures KL to BF16 (`--gq` adds the stopping score) | fake-quant checkpoint, boundaries → scan file | David |
+| `make_boundaries.py` | Finds the answer sentence and the sentence ends after it (`--rule final`, revised by Percy after a hand audit, is the default) | traces → boundaries file | David |
+| `module_swap.py` | Swaps one block at a time and measures KL to BF16 (`--base` for an upgrade scan, `--gq` adds h_M) | fake-quant checkpoint, boundaries → scan file | David |
+| `modscan.py` | The final scan: KL plus the reconsidering and concluding word probabilities behind dR | 3-bit checkpoint, boundaries → scan file | David |
+| `heldout_check.py` | Checks that the D_sel block ranking holds on held-out problems | two scan files → printed report | David |
 | `scorer.py` | Planned stopping score h_M and gap G_Q | used by `module_swap.py --gq` and `proxy_validation.py` | Tony |
 | `proxy_validation.py` | Tests h_M against how often sampled continuations stop (it failed) and the revised score h_r | boundaries, models → scores, samples, report | Tony |
 
@@ -35,8 +37,10 @@ is not in the configs. "Owner" is the person who answers for the script.
 
 | Script | What it does | Reads → writes | Owner |
 | --- | --- | --- | --- |
+| `make_rankings.py` | Writes one ranking per 3.25-bit model (KL, three forms of dR, two random, last layers first) | D_sel scan → `rankings/*.json` | David |
 | `bit_budget.py` | Counts bits and picks the longest prefix of a ranking that fits the budget | block ranking → blocks to upgrade | David |
 | `build_mixed.py` | 3-bit everywhere, 4-bit in the chosen blocks | 3-bit and 4-bit checkpoints, ranking → `checkpoints/mixed-*/` with `allocation.json` | David |
+| `compare_models.py` | Paired comparisons of all graded models and the share of the 3-bit gap each closes | `results/*_grades.jsonl` → printed tables | David |
 
 The code is ours to answer for: the course grades human understanding of the core pieces, so
 the owner of a script should be able to explain every line of it.

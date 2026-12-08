@@ -9,13 +9,14 @@ module_swap.py, so the model built here holds the same weights the upgrade scan 
   3. Start from the W3 checkpoint, put W4's tensors into the upgraded blocks, and save a plain
      BF16 (fake-quant) checkpoint that vLLM and generate.py load like any other model.
 
-Status: KL-guided from --scan. A ranking from another measure (the stopping-guided model) is read
-with --benefit instead: a JSON file with one benefit per block (see read_benefit), everything
-else below unchanged. Last-layer-first and random rankings wait for the team to
-agree on their order (attention or MLP first within a layer; which random seeds).
+--scan ranks by KL from an upgrade scan (steps 1 and 2 above; mixed-kl-3.25 and
+mixed-klfinal-3.25). The final models use --benefit instead: a JSON file with one value per block
+(see read_benefit), written by make_rankings.py from the downgrade scan (or from a random or
+last-layer-first order). Everything else below is the same.
 
 Usage (warm the page cache first, e.g. cat W3_DIR/model.safetensors > /dev/null: cold reads are slow):
-  python scripts/build_mixed.py --low W3_DIR --high W4_DIR --scan SCAN.jsonl --budget 3.25 --out OUT_DIR
+  python scripts/build_mixed.py --low W3_DIR --high W4_DIR --benefit RANKING.json --budget 3.25 --out OUT_DIR
+  (or --scan UPGRADE_SCAN.jsonl in place of --benefit)
   python scripts/check_quantized.py --ckpt OUT_DIR --bits 4 --group-size 128   # vLLM answers 5 problems
   python scripts/generate.py --model-name mixed-kl-3.25 --model OUT_DIR --seed 0
 

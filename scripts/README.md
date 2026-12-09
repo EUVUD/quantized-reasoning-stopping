@@ -32,7 +32,7 @@ is not in the configs. "Owner" is the person who answers for the script.
 | `heldout_check.py` | Checks that the D_sel block ranking holds on held-out problems | two scan files → printed report | David |
 | `scorer.py` | Planned stopping score h_M and gap G_Q | used by `module_swap.py --gq` and `proxy_validation.py` | Tony |
 | `length_probe.py` | Post hoc ridge probes on BF16 hidden states for how long the model keeps thinking (at a sentence end, and from the prompt), checked like h_M on the held-out boundaries and on MATH-500 | D_probe traces, held-out samples of `proxy_validation.py`, MATH-500 outputs → `results/probe/` | Tony |
-| `proxy_validation.py` | Tests h_M against how often sampled continuations stop (it failed) and the revised score h_r | boundaries, models → scores, samples, report | Tony |
+| `proxy_validation.py` | Tests h_M against how often sampled continuations stop (it failed) and the revised score h_r | boundaries, models → scores, samples; printed reports saved in `results/proxy/` | Tony |
 
 ## Mixed-precision models
 

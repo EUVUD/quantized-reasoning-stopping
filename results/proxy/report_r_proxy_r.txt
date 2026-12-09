@@ -1,0 +1,26 @@
+development on this set, 5-fold cross-fitted tables: 320 boundaries before **Final Answer**, 85 problems
+bf16     h_r rho +0.227 [+0.122, +0.328]   (h_M +0.248 [+0.155, +0.339]; ceiling sqrt(R) 0.93)
+gptq-w3  h_r rho +0.154 [+0.044, +0.273]   (h_M +0.307 [+0.201, +0.408]; ceiling sqrt(R) 0.94)
+G_r (BF16 table for both) +0.2 pp [-0.1, +0.5]; measured closure gap BF16 - gptq-w3 +4.8 pp [+1.8, +8.0]; signs agree (85 problems)
+exploratory (never a PASS):
+  bf16     h_r with the sampler's distribution: rho +0.165 [+0.060, +0.267]
+  bf16     problem-level rho (mean h_r vs mean closure rate, 85 problems): +0.206
+  gptq-w3  h_r with the sampler's distribution: rho +0.126 [+0.010, +0.244]
+  gptq-w3  problem-level rho (mean h_r vs mean closure rate, 85 problems): +0.141
+BF16 table on all 2560 continuations: 56 tokens with their own rate, other 0.55; most frequent first tokens:
+  'ĠSo'            n  329  r 0.53
+  'So'             n  278  r 0.53
+  'Wait'           n  181  r 0.38
+  'Therefore'      n   69  r 0.74
+  'ĠThe'           n   64  r 0.75
+  'ĠThen'          n   63  r 0.62
+  'ĠThat'          n   58  r 0.52
+  'Alternatively'  n   56  r 0.59
+  'ĠLet'           n   54  r 0.30
+  '\\('            n   53  r 0.51
+  '1'              n   52  r 0.73
+  'But'            n   48  r 0.46
+  'ĠWait'          n   38  r 0.21
+  'ĠMaybe'         n   34  r 0.59
+  '5'              n   31  r 0.55
+development figures only: freeze (Step 4) and test on held-out (Step 5) for the verdict

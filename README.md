@@ -193,7 +193,7 @@ python scripts/length_probe.py report
 ```
 configs/    agreed settings: generation and quantization
 scripts/    all code in this repository
-results/    per-output grades, per-model summaries and the probe results
+results/    per-output grades, per-model summaries, the probe results and the h_M validation
 docs/       GPU log and AI-use log
 data/       calibration set and problem sets (not committed)
 ```

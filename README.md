@@ -24,6 +24,7 @@ modules an extra bit helps at the same memory budget.
 | Stopping score dR (primary) | `mixed-stop-3.25` | 22 | 5,915 | 80.4 | 4.3 |
 | dR with K/(C+K) | `mixed-drk-3.25` | 16 | 6,454 | 77.7 | 5.3 |
 | dR as log(C/K) | `mixed-drlog-3.25` | 20 | 5,274 | 81.1 | 2.4 |
+| Planned stopping score G_Q (h_M) | `mixed-hm-3.25` | 18 | 5,801 | 78.5 | 3.5 |
 | **3.25 bits, controls** | | | | | |
 | Last layers first | `mixed-last-3.25` | 14 | 7,171 | 77.7 | 7.5 |
 | Random draw 1 | `mixed-randdev0-3.25` | 18 | 7,523 | 77.5 | 8.4 |
@@ -35,7 +36,7 @@ An output that hits the 32,768-token cap counts as wrong and as 32,768 tokens. E
 **What the table shows**
 
 - At the same budget, *which* blocks get the extra bit matters. The random and
-  last-layers-first models are about as long and as accurate as uniform 3-bit. All four
+  last-layers-first models are about as long and as accurate as uniform 3-bit. All five
   scan-ranked models produce shorter outputs.
 - Whether a stopping score beats plain KL is **not settled**. Our planned score failed its
   validation, dR was designed afterwards, and its three formulas give different results.
@@ -125,9 +126,19 @@ python scripts/modscan.py --quant $C/gptq-w3-fake --boundaries $O/boundaries/hel
 python scripts/heldout_check.py --dsel $O/scan/d_sel.jsonl --heldout $O/scan/heldout.jsonl
 ```
 
+The h_M ranking (`mixed-hm-3.25`) needs its own scan, because h_M's markers (`</think>`,
+`**Final Answer**`, Therefore; Wait, But, Hmm) are not in the `modscan.py` file:
+
+```bash
+python scripts/module_swap.py --quant $C/gptq-w3-fake --boundaries $O/boundaries/d_sel.jsonl \
+    --out $O/scan/d_sel_gq.jsonl --gq
+python scripts/make_hm_ranking.py --scan $O/scan/d_sel_gq.jsonl --ckpt $C/gptq-w3-fake \
+    --out $O/rankings/hm.json
+```
+
 ### 3. Mixed models and the comparison
 
-Repeat for each ranking (`stop`, `kldown`, `drk`, `drlog`, `last`, `randdev0`, `randdev1`)
+Repeat for each ranking (`stop`, `kldown`, `drk`, `drlog`, `hm`, `last`, `randdev0`, `randdev1`)
 and for seeds 0, 1, 2:
 
 ```bash

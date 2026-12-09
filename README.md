@@ -149,6 +149,37 @@ blocks are chosen. Even from the same traces, rebuilding the D_sel boundaries ch
 247 of them (the model's check of each answer sentence can come out differently). The
 traces, boundaries and scan files we used are in the team's shared folder.
 
+### 4. Length probes (post hoc)
+
+After h_M failed its validation we fixed a pass rule (2026-12-01) and trained two ridge
+probes on BF16 hidden states from 300 more MATH train problems (D_probe, in neither D_sel
+nor the held-out set): a boundary probe for the thinking tokens left after a sentence end,
+and a question probe for the output length from the prompt (after Sheng et al. 2025). Both
+read the 3-bit model's states with the BF16 weights. On the 726 held-out boundaries, given
+the distance to the `**Final Answer**` line, the boundary probe still tracks how often
+sampled continuations stop (partial Spearman rho +0.30 for BF16, +0.37 for 3-bit), but its
+BF16 minus 3-bit difference does not track the difference in stopping (rho +0.07,
+95% interval [-0.01, +0.15]), so the pre-registered check fails. The question probe
+predicts 3-bit outputs 46% shorter than BF16; they are 22% longer (geometric means).
+Numbers are in `results/probe/report.json`.
+
+The script reads fixed paths in the repository: `outputs/boundaries_final/`,
+`checkpoints/gptq-w3-fake`, the MATH-500 outputs of `bf16` and `gptq-w3` in `outputs/`, and
+the held-out continuations from `proxy_validation.py`:
+
+```bash
+python scripts/proxy_validation.py score --boundaries outputs/boundaries_final/heldout.jsonl \
+    --quant checkpoints/gptq-w3-fake --out-dir outputs/proxy_heldout --before-final-only
+python scripts/proxy_validation.py sample --out-dir outputs/proxy_heldout --model-name bf16
+python scripts/proxy_validation.py sample --out-dir outputs/proxy_heldout --model-name gptq-w3 \
+    --model checkpoints/gptq-w3-fake
+python scripts/length_probe.py select --n 300
+python scripts/length_probe.py generate
+for s in d_sel probe heldout math500; do python scripts/length_probe.py features --set $s; done
+python scripts/length_probe.py train
+python scripts/length_probe.py report
+```
+
 ## Not in this repository
 
 - **Data, checkpoints and generated outputs.** They are too large for git and live in the
@@ -162,7 +193,7 @@ traces, boundaries and scan files we used are in the team's shared folder.
 ```
 configs/    agreed settings: generation and quantization
 scripts/    all code in this repository
-results/    per-output grades and per-model summaries
+results/    per-output grades, per-model summaries and the probe results
 docs/       GPU log and AI-use log
 data/       calibration set and problem sets (not committed)
 ```

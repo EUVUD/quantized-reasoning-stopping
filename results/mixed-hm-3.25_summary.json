@@ -1,0 +1,53 @@
+{
+  "model_name": "mixed-hm-3.25",
+  "n_problems": 500,
+  "seeds": [
+    0,
+    1,
+    2
+  ],
+  "n_outputs": 1500,
+  "accuracy": {
+    "mean": 0.7846666666666666,
+    "ci95": [
+      0.7546666666666666,
+      0.814
+    ]
+  },
+  "accuracy_per_seed": {
+    "0": 0.788,
+    "1": 0.77,
+    "2": 0.796
+  },
+  "accuracy_truncated_graded_by_last_box": {
+    "mean": 0.7853333333333332,
+    "ci95": [
+      0.7553333333333333,
+      0.8146666666666668
+    ]
+  },
+  "mean_length_tokens": {
+    "mean": 5800.702666666667,
+    "ci95": [
+      5310.504766666668,
+      6328.317499999999
+    ]
+  },
+  "truncation_rate": {
+    "mean": 0.034666666666666665,
+    "ci95": [
+      0.024666666666666663,
+      0.04599999999999999
+    ]
+  },
+  "truncated_outputs": 52,
+  "truncated_with_complete_box": 11,
+  "no_complete_box": 42,
+  "bootstrap": {
+    "resamples": 10000,
+    "numpy_seed": 0,
+    "interval": "percentile 2.5 to 97.5",
+    "unit": "problem, its seeds averaged"
+  },
+  "math_verify_version": "0.9.0"
+}

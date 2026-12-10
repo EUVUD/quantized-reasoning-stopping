@@ -1,0 +1,8 @@
+bf16     all boundaries           rho +0.330 [+0.231, +0.421]  (344 boundaries, 90 problems, closure rate 0.55)
+bf16     before **Final Answer**  rho +0.211 [+0.117, +0.307]  (320 boundaries, 85 problems, closure rate 0.51)
+bf16     mean continuation length 689 tokens; 19 boundaries with 8 identical continuations
+gptq-w3  all boundaries           rho +0.383 [+0.288, +0.469]  (344 boundaries, 90 problems, closure rate 0.51)
+gptq-w3  before **Final Answer**  rho +0.274 [+0.175, +0.369]  (320 boundaries, 85 problems, closure rate 0.48)
+gptq-w3  mean continuation length 690 tokens; 19 boundaries with 8 identical continuations
+FAIL: rho >= 0.5 for both models (report Section 4.2) -> fall back to mean continuation length
+closure gap BF16 - gptq-w3 (before **Final Answer**, paired): +3.2 pp [+0.1, +6.4] (320 boundaries, 85 problems)

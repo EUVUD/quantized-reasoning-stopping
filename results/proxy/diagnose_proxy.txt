@@ -1,0 +1,13 @@
+320 boundaries before **Final Answer**, 85 problems
+a. ceiling of the target (8-sample closure rate)
+   bf16     R 0.859, sqrt(R) 0.927; h_M rho +0.211 [+0.117, +0.307], rho / sqrt(R) 0.227
+   gptq-w3  R 0.880, sqrt(R) 0.938; h_M rho +0.274 [+0.175, +0.369], rho / sqrt(R) 0.292
+b. boundary type: does the boundary token hold a line break?
+   line break (paragraph end)     n 188  bf16     h_M rho +0.177 [+0.032, +0.316]  closure rate 0.49
+   line break (paragraph end)     n 188  gptq-w3  h_M rho +0.247 [+0.105, +0.383]  closure rate 0.46
+   no line break (mid-paragraph)  n 132  bf16     h_M rho +0.243 [+0.081, +0.392]  closure rate 0.55
+   no line break (mid-paragraph)  n 132  gptq-w3  h_M rho +0.302 [+0.136, +0.453]  closure rate 0.50
+c. direction of the whole-W3 gap (BF16 minus W3; > 0 means W3 less willing to stop)
+   log(h_BF16 / h_W3): mean -0.146, median -0.024, 10% trimmed mean -0.133
+   h_BF16 - h_W3: mean +1.3 pp
+   measured closure gap BF16 - W3: +3.2 pp [+0.1, +6.4] (85 problems)

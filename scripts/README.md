@@ -39,6 +39,7 @@ is not in the configs. "Owner" is the person who answers for the script.
 | Script | What it does | Reads → writes | Owner |
 | --- | --- | --- | --- |
 | `make_rankings.py` | Writes one ranking per 3.25-bit model (KL, three forms of dR, two random, last layers first) | D_sel scan → `rankings/*.json` | David |
+| `make_hm_ranking.py` | Writes the ranking for `mixed-hm-3.25`: blocks by G_Q (h_M), same format as `make_rankings.py` | `module_swap.py --gq` scan on D_sel → `rankings/hm.json` | Tony |
 | `bit_budget.py` | Counts bits and picks the longest prefix of a ranking that fits the budget | block ranking → blocks to upgrade | David |
 | `build_mixed.py` | 3-bit everywhere, 4-bit in the chosen blocks | 3-bit and 4-bit checkpoints, ranking → `checkpoints/mixed-*/` with `allocation.json` | David |
 | `compare_models.py` | Paired comparisons of all graded models and the share of the 3-bit gap each closes | `results/*_grades.jsonl` → printed tables | David |

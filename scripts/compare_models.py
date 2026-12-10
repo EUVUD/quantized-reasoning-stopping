@@ -23,11 +23,11 @@ import numpy as np
 
 RESULTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "results")
 MODELS = ["bf16", "gptq-w4", "gptq-w3",
-          "mixed-kldown-3.25", "mixed-stop-3.25", "mixed-drk-3.25", "mixed-drlog-3.25", "mixed-last-3.25",
+          "mixed-kldown-3.25", "mixed-stop-3.25", "mixed-drk-3.25", "mixed-drlog-3.25", "mixed-hm-3.25", "mixed-last-3.25",
           "mixed-randdev0-3.25", "mixed-randdev1-3.25",
           "mixed-klfinal-3.25", "mixed-kl-3.25"]                 # the last two: earlier upgrade-scan KL
 RANDOM = ["mixed-randdev0-3.25", "mixed-randdev1-3.25"]
-FOCUS = ["mixed-stop-3.25", "mixed-kldown-3.25"]
+FOCUS = ["mixed-stop-3.25", "mixed-kldown-3.25", "mixed-hm-3.25"]
 
 
 def load(model):

@@ -1,0 +1,19 @@
+06:43:58 overnight start; variants: ['bf16', 'w3', 'attn', 'mlp', 'layers00_09', 'layers10_18', 'layers19_27']
+07:18:01 bf16: finished in 34.0 min
+07:18:08 built w3: 56 blocks swapped, 196 weight tensors differ from BF16
+07:55:22 w3: finished in 37.4 min
+07:55:31 built attn: 28 blocks swapped, 112 weight tensors differ from BF16
+08:08:04 attn: finished in 12.7 min
+08:08:25 built mlp: 28 blocks swapped, 84 weight tensors differ from BF16
+08:21:06 mlp: finished in 12.9 min
+08:21:25 built layers00_09: 20 blocks swapped, 70 weight tensors differ from BF16
+08:33:58 layers00_09: finished in 12.7 min
+08:34:19 built layers10_18: 18 blocks swapped, 63 weight tensors differ from BF16
+08:46:55 layers10_18: finished in 12.7 min
+08:47:18 built layers19_27: 18 blocks swapped, 63 weight tensors differ from BF16
+09:00:06 layers19_27: finished in 12.9 min
+09:00:24 ALL DONE
+09:01:05 overnight start; variants: ['layer27_mlp']
+09:01:13 built layer27_mlp: 1 blocks swapped, 3 weight tensors differ from BF16
+09:13:56 layer27_mlp: finished in 12.8 min
+09:14:15 ALL DONE

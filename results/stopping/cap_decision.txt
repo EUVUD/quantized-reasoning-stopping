@@ -1,0 +1,6 @@
+[attn] cap 1024 (gap@1024 -3.2, gap@4096 -4.5, widening -1.3 [-4.1, +1.5] points)
+[mlp] cap 1024 (gap@1024 -3.2, gap@4096 -4.5, widening -1.3 [-4.1, +1.5] points)
+[layers00_09] cap 1024 (gap@1024 -3.2, gap@4096 -4.5, widening -1.3 [-4.1, +1.5] points)
+[layers10_18] cap 1024 (gap@1024 -3.2, gap@4096 -4.5, widening -1.3 [-4.1, +1.5] points)
+[layers19_27] cap 1024 (gap@1024 -3.2, gap@4096 -4.5, widening -1.3 [-4.1, +1.5] points)
+[layer27_mlp] cap 1024 (gap@1024 -3.2, gap@4096 -4.5, widening -1.3 [-4.1, +1.5] points)

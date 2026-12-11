@@ -1,0 +1,14 @@
+bf16: per-sample closure reconstructed; 2/344 boundaries needed the tie rule
+bf16     all                  n=344 | Tony's rho(h, closure)=0.330
+                               closure     : split-half rho=0.776  reliability(8 samples)=0.874  max achievable rho~0.935
+                               mean length : split-half rho=0.868  reliability(8 samples)=0.929  max achievable rho~0.964
+bf16     before Final Answer  n=320 | Tony's rho(h, closure)=0.211
+                               closure     : split-half rho=0.751  reliability(8 samples)=0.858  max achievable rho~0.926
+                               mean length : split-half rho=0.835  reliability(8 samples)=0.910  max achievable rho~0.954
+gptq-w3: per-sample closure reconstructed; 0/344 boundaries needed the tie rule
+gptq-w3  all                  n=344 | Tony's rho(h, closure)=0.383
+                               closure     : split-half rho=0.808  reliability(8 samples)=0.894  max achievable rho~0.945
+                               mean length : split-half rho=0.872  reliability(8 samples)=0.932  max achievable rho~0.965
+gptq-w3  before Final Answer  n=320 | Tony's rho(h, closure)=0.274
+                               closure     : split-half rho=0.785  reliability(8 samples)=0.880  max achievable rho~0.938
+                               mean length : split-half rho=0.840  reliability(8 samples)=0.913  max achievable rho~0.955

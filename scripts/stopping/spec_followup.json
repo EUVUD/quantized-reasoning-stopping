@@ -1,0 +1,8 @@
+[
+ {"name": "rescue_top", "swap": "all", "restore": "top", "prompts": "dsel", "cap": 4096},
+ {"name": "heldout_bf16", "swap": [], "prompts": "heldout", "cap": 4096},
+ {"name": "heldout_w3", "swap": "all", "prompts": "heldout", "cap": 4096},
+ {"name": "w3_bias2", "swap": "all", "prompts": "dsel", "cap": 4096, "logit_bias": 2.0},
+ {"name": "heldout_top", "swap": "top", "prompts": "heldout", "cap": 4096},
+ {"name": "w3_bias1", "swap": "all", "prompts": "dsel", "cap": 4096, "logit_bias": 1.0}
+]

@@ -1,4 +1,0 @@
-heldout_bf16 boundaries=350  cap=4096  closed<=1024: 50.7%  closed<=2048: 74.1%  closed<=3072: 82.9%  closed<=4096: 88.2%  | never closed: 11.8%  mean length (capped) 1478  mean length when closed 1129
-heldout_w3   boundaries=350  cap=4096  closed<=1024: 46.1%  closed<=2048: 68.8%  closed<=3072: 79.6%  closed<=4096: 84.9%  | never closed: 15.1%  mean length (capped) 1624  mean length when closed 1186
-rescue_top   boundaries=320  cap=4096  closed<=1024: 50.4%  closed<=2048: 70.9%  closed<=3072: 79.6%  closed<=4096: 85.6%  | never closed: 14.4%  mean length (capped) 1536  mean length when closed 1105
-w3_bias2     boundaries=320  cap=4096  closed<=1024: 46.9%  closed<=2048: 66.8%  closed<=3072: 77.0%  closed<=4096: 82.5%  | never closed: 17.5%  mean length (capped) 1657  mean length when closed 1141

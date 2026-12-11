@@ -73,8 +73,10 @@ Settings come from `configs/`. Details of every script are in
 
 ### 1. Baseline models
 
-GPTQ needs the calibration file `data/calib_gptq.jsonl` (see
-[Not in this repository](#not-in-this-repository)).
+GPTQ needs the calibration file `data/calib_gptq.jsonl`, built by `scripts/make_calibration.py`
+(128 BF16 traces on NuminaMath-1.5 problems, 2,048 tokens each; the file itself is in the shared folder).
+
+python scripts/make_calibration.py --output $SHARED_DIR/data/calib_gptq.jsonl
 
 ```bash
 C=$SHARED_DIR/checkpoints
@@ -191,13 +193,28 @@ python scripts/length_probe.py train
 python scripts/length_probe.py report
 ```
 
+### 5. Stopping from the answer point (sampling)
+
+From the same BF16 prefix, 8 continuations per boundary (up to 4,096 tokens) for BF16, GPTQ-W3,
+and BF16 with one group of blocks swapped to 3 bits; closure = the continuation writes `</think>`.
+Run in Colab (paths in the scripts are Colab paths):
+
+```bash
+python scripts/stopping/make_dsel_prompts.py outputs/proxy/scores.jsonl /content/work/prompts4096.jsonl
+python scripts/stopping/overnight.py $SHARED_DIR/outputs/proxy4096        # BF16, W3, attn, MLP, layer groups
+python scripts/stopping/followup.py spec.json $SHARED_DIR/outputs/proxy4096  # held-out, layers 19-27 rescue
+python scripts/stopping/summarize4096.py $SHARED_DIR/outputs/proxy4096
+```
+
+Paragraph-end P(stop) (post hoc): `scripts/stop_score/stop_hazard.py` for each model, then
+`analyze_stop_score.py`.
+
 ## Not in this repository
 
 - **Data, checkpoints and generated outputs.** They are too large for git and live in the
   team's shared folder.
-- **The calibration-set script.** `data/calib_gptq.jsonl` is 128 BF16 traces on
-  NuminaMath-1.5 problems, 2,048 tokens each, shared through the team's Drive folder.
-- **Exploratory scripts** for stopping scores we tried and dropped.
+- **Exploratory scripts** for stopping scores we tried and dropped (the paragraph-end P(stop) score
+  reported in Table 2 is in `scripts/stop_score/`).
 
 ## Layout
 

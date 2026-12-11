@@ -9,6 +9,7 @@ is not in the configs. "Owner" is the person who answers for the script.
 | Script | What it does | Reads → writes | Owner |
 | --- | --- | --- | --- |
 | `setup_env.sh` | Creates `.venv` from `requirements.txt` | → `.venv/` | David |
+| `make_calibration.py` | Shared GPTQ calibration set: BF16 continuations of NuminaMath-1.5 problems, first 2,048 tokens, MATH-500 excluded | BF16 model, NuminaMath-1.5 → `data/calib_gptq.jsonl` (+ `.meta.json`) | Percy |
 | `quantize_gptq.py` | Builds GPTQ 3-bit and 4-bit | BF16 model, calibration file → `checkpoints/gptq-w{3,4}/` | Percy (4-bit), Tony (3-bit) |
 | `quantize_awq.py` | Builds AWQ 3-bit | BF16 model, Pile sample → `checkpoints/awq-w3/` | David |
 | `check_quantized.py` | Checks coverage, bit width and that vLLM answers 5 problems; `--fake-quant` writes a dequantized copy | checkpoint → PASS/FAIL, `{checkpoint}-fake/` | David (run by each model's owner) |
@@ -33,6 +34,8 @@ is not in the configs. "Owner" is the person who answers for the script.
 | `scorer.py` | Planned stopping score h_M and gap G_Q | used by `module_swap.py --gq` and `proxy_validation.py` | Tony |
 | `length_probe.py` | Post hoc ridge probes on BF16 hidden states for how long the model keeps thinking (at a sentence end, and from the prompt), checked like h_M on the held-out boundaries and on MATH-500 | D_probe traces, held-out samples of `proxy_validation.py`, MATH-500 outputs → `results/probe/` | Tony |
 | `proxy_validation.py` | Tests h_M against how often sampled continuations stop (it failed) and the revised score h_r | boundaries, models → scores, samples; printed reports saved in `results/proxy/` | Tony |
+| `stopping/` | Continuation sampling from BF16 answer points: 4K closure gap (D_sel, held-out), layer-group swaps, layers 19–27 rescue | boundaries, BF16 + `gptq-w3-fake` → `outputs/proxy4096/` | Percy |
+| `stop_score/` | Paragraph-end P(stop) on BF16 traces and its comparison with sampled closure | traces, Tony's proxy samples → `outputs/stop_hazard/` | Percy |
 
 ## Mixed-precision models
 

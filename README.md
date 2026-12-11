@@ -202,7 +202,7 @@ Run in Colab (paths in the scripts are Colab paths):
 ```bash
 python scripts/stopping/make_dsel_prompts.py outputs/proxy/scores.jsonl /content/work/prompts4096.jsonl
 python scripts/stopping/overnight.py $SHARED_DIR/outputs/proxy4096        # BF16, W3, attn, MLP, layer groups
-python scripts/stopping/followup.py spec.json $SHARED_DIR/outputs/proxy4096  # held-out, layers 19-27 rescue
+python scripts/stopping/followup.py RUNS.json $SHARED_DIR/outputs/proxy4096  # held-out, layers 19-27 rescue; RUNS.json format in followup.py's docstring
 python scripts/stopping/summarize4096.py $SHARED_DIR/outputs/proxy4096
 ```
 
